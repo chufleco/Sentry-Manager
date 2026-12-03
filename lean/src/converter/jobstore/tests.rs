@@ -954,3 +954,23 @@ fn safety49_job_creation_requires_a_durable_jobs_parent() {
     assert!(result.is_err(), "reported durable creation despite denied directory sync");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_job_that_includes_other_folders_is_created_and_reloads() {
+    let root = tmp("other-folders");
+    let store = quiet(&root);
+    let id = format!("job-{}", random_uuid().unwrap());
+    let mut m = initial(&id, vec![clip(0)]);
+    m["config"]["includedGroups"] = json!(["SavedClips", "SentryClips", "RecentClips", "OtherClips"]);
+    store.create(&m).unwrap();
+    assert_eq!(store.load(&id).unwrap().unwrap().top["config"]["includedGroups"][3], "OtherClips");
+    for bad in [json!(["OtherClips", "OtherClips"]), json!(["Imported"]), json!(["SavedClips", "SentryClips", "RecentClips", "OtherClips", "SavedClips"])] {
+        let mut m = initial(&format!("job-{}", random_uuid().unwrap()), vec![clip(0)]);
+        m["config"]["includedGroups"] = bad.clone();
+        assert!(store.create(&m).is_err(), "{bad} is refused");
+    }
+    let mut m = initial(&format!("job-{}", random_uuid().unwrap()), vec![clip(0)]);
+    m["config"]["groupOrder"] = json!(["SavedClips", "SentryClips", "OtherClips"]);
+    assert!(store.create(&m).is_err(), "the order names the three Tesla groups only");
+    fs::remove_dir_all(root).unwrap();
+}

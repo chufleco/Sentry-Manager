@@ -187,6 +187,20 @@ impl ManagerDb {
         Ok(rows.into_iter().collect())
     }
 
+    /// Whether one clip (its path under the vehicle's folder) is protected.
+    pub fn is_protected(&self, vehicle: &str, rel: &str) -> DbResult<bool> {
+        let c = self.read_lock();
+        let mut q = c.prepare_cached("SELECT 1 FROM protected WHERE vehicle_id = ? AND rel = ?")?;
+        Ok(q.exists(params![vehicle, rel])?)
+    }
+
+    /// Whether any clip under one folder (a Saved or Sentry event) is protected.
+    pub fn is_protected_under(&self, vehicle: &str, dir: &str) -> DbResult<bool> {
+        let c = self.read_lock();
+        let mut q = c.prepare_cached("SELECT 1 FROM protected WHERE vehicle_id = ?1 AND substr(rel, 1, length(?2) + 1) = ?2 || '/' LIMIT 1")?;
+        Ok(q.exists(params![vehicle, dir])?)
+    }
+
     /// The clips protected (or not) together, or none of them.
     pub fn set_protected(&self, vehicle: &str, rels: &[String], on: bool) -> DbResult<()> {
         let mut c = self.lock();

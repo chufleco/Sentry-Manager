@@ -203,8 +203,8 @@ fn more_eligible(old: Option<&Value>, new: &Value) -> bool {
     let days = |c: &Value| c.get("keepRecent").filter(|k| super::keep_recent::valid(k)).and_then(|k| k["days"].as_i64()).unwrap_or(0);
     let groups = |c: &Value| -> Vec<&'static str> {
         match c.get("includedGroups") {
-            Some(Value::Array(a)) => a.iter().filter_map(|g| g.as_str().and_then(super::scanner::canonical_group)).collect(),
-            _ => super::scanner::GROUPS.to_vec(),
+            Some(Value::Array(a)) => a.iter().filter_map(|g| g.as_str().and_then(|g| if g == super::scanner::OTHER { Some(super::scanner::OTHER) } else { super::scanner::canonical_group(g) })).collect(),
+            _ => super::scanner::GROUPS.iter().copied().chain([super::scanner::OTHER]).collect(),
         }
     };
     let had = groups(old);
@@ -560,7 +560,14 @@ impl Auto {
         let current = Self::config_for(&s, config["sourceRoot"].as_str().unwrap_or(""));
         let eligibility = current.as_ref().unwrap_or(config);
         if super::keep_recent::is_young(eligibility, d, (self.o.now)())
-            || d["group"].as_str().is_some_and(|group| eligibility["includedGroups"].as_array().is_some_and(|groups| !groups.iter().any(|g| g == group))) {
+            || eligibility["includedGroups"].as_array().is_some_and(|groups| {
+                // (discovery sets group null for a clip in no Tesla clip folder: Other)
+                let group = match d.get("group") {
+                    Some(Value::Null) => Some(super::scanner::OTHER),
+                    g => g.and_then(Value::as_str),
+                };
+                group.is_some_and(|group| !groups.iter().any(|g| g == group))
+            }) {
             return true;
         }
         s.indexes.get(&setup_key(config)).is_some_and(|ix| Self::known_in(ix, d, Some(config)))
@@ -632,7 +639,7 @@ impl Auto {
             let rel = item["relativePath"].as_str().unwrap_or("").to_string();
             let (state, code) = (item["state"].as_str().unwrap_or(""), item["resultCode"].as_str().unwrap_or(""));
             // Deferred eligibility is temporary, not a handled or failed clip.
-            if (state == "skipped" && ["auto-deferred", "folder-not-writable", "clip-in-use"].contains(&code)) || code == "publication-artifact-changed" {
+            if (state == "skipped" && ["auto-deferred", "folder-not-writable", "clip-in-use", "held"].contains(&code)) || code == "publication-artifact-changed" {
                 continue;
             }
             // (the stat outside the lock)

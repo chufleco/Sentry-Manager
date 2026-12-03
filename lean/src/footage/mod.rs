@@ -62,6 +62,9 @@ pub struct State {
     scans: Mutex<HashMap<String, Arc<ScanLock>>>,
     /// recycleBin.js locks: protect and trash take the same per-vehicle lock
     bin_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// a protection change and the converter's last check before it replaces an original take
+    /// this per-vehicle gate (protect before its bin lock; the converter shared, never with a bin lock)
+    protect_gates: Mutex<HashMap<String, Arc<std::sync::RwLock<()>>>>,
     pub integrity: integrity::Runs,
     /// smbTest.js: whether one runs, and when the last minute's started
     pub smb_test: Mutex<(bool, Vec<f64>)>,
@@ -78,6 +81,10 @@ impl State {
 
     pub fn bin_lock(&self, vid: &str) -> Arc<Mutex<()>> {
         self.bin_locks.lock().unwrap().entry(vid.to_string()).or_default().clone()
+    }
+
+    pub fn protect_gate(&self, vid: &str) -> Arc<std::sync::RwLock<()>> {
+        self.protect_gates.lock().unwrap().entry(vid.to_string()).or_default().clone()
     }
 }
 

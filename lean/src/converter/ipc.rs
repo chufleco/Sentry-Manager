@@ -504,7 +504,8 @@ fn group_list_ok(v: Option<&Value>, exact: bool) -> bool {
         return false;
     }
     let mut seen = std::collections::HashSet::new();
-    a.iter().all(|g| g.as_str().is_some_and(|s| GROUPS.contains(&s) && seen.insert(s.to_string())))
+    // (Other: clips in no Tesla clip folder; a selection may name it, an order never does)
+    a.iter().all(|g| g.as_str().is_some_and(|s| (GROUPS.contains(&s) || (!exact && s == super::scanner::OTHER)) && seen.insert(s.to_string())))
 }
 
 /// A manual job never carries a null `keepRecent`: the job's config is normalized without it

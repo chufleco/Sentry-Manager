@@ -170,6 +170,7 @@
                             <label class="option-card"><input type="checkbox" data-converter-group="RecentClips" checked><span class="option-card-label">RecentClips</span></label>
                             <label class="option-card"><input type="checkbox" data-converter-group="SavedClips" checked><span class="option-card-label">SavedClips</span></label>
                             <label class="option-card"><input type="checkbox" data-converter-group="SentryClips" checked><span class="option-card-label">SentryClips</span></label>
+                            <label class="option-card" title="Clips outside the three Tesla folders, for example another app's imports"><input type="checkbox" data-converter-group="OtherClips"><span class="option-card-label">Other folders</span></label>
                         </div>
                     </fieldset>
 
@@ -262,8 +263,8 @@
                             <option value="quick" selected data-i18n="ui.converter.verifyQuick">Quick — checks streams, length, frames and telemetry against the original (recommended)</option>
                             <option value="full" data-i18n="ui.converter.verifyFull">Full — also decodes every frame (slowest)</option>
                         </select>
-                        <p id="converterVerifyHint" class="converter-disclosure" data-i18n="ui.converter.verifyHint">Full decoding is most of the verification time — run the benchmark to see the difference on this computer. Replacing originals always uses at least Quick.</p>
-                        <p id="converterVerifyReplaceNote" class="converter-disclosure converter-verify-note" hidden data-i18n="ui.converter.verifyReplaceNote">Off isn't available while replacing originals, so Quick is used.</p>
+                        <p id="converterVerifyHint" class="converter-disclosure" data-i18n="ui.converter.verifyHint">Full decoding is most of the verification time — run the benchmark to see the difference on this computer. Replacing originals always uses Full.</p>
+                        <p id="converterVerifyReplaceNote" class="converter-disclosure converter-verify-note" hidden data-i18n="ui.converter.verifyReplaceNote">While replacing originals every clip is fully decoded before its original is removed, so Full is used.</p>
                     </fieldset>
 
                     <fieldset class="converter-fieldset converter-output-fieldset">

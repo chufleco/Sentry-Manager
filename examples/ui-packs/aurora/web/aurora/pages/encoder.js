@@ -114,7 +114,7 @@ export default {
       const src = snap.summary?.sourceVideoBytes ?? snap.counters?.sourceVideoBytes ?? 0;
       const lanes = Array.isArray(cfg.lanes) && cfg.lanes.length ? cfg.lanes : null;
       const prog = snap.progress || {};
-      const headHtml = `<p class="muted small">${esc(veh?.name || cfg.sourceRoot || '')} · ${esc(CODEC[cfg.codec] || cfg.codec || '')} · ${esc((PROFILES.find((x) => x[0] === cfg.profileId) || [])[1] || cfg.profileId || '')}${cfg.qualityLevel ? ` (${esc(cfg.qualityLevel)})` : ''} · ${cfg.outputMode === 'replace' ? 'replacing originals' : 'separate folder'} · verify ${esc(cfg.verifyMode || 'full')}${cfg.autoConvert ? ' · automatic' : ''}</p>
+      const headHtml = `<p class="muted small">${esc(veh?.name || cfg.sourceRoot || '')} · ${esc(CODEC[cfg.codec] || cfg.codec || '')} · ${esc((PROFILES.find((x) => x[0] === cfg.profileId) || [])[1] || cfg.profileId || '')}${cfg.qualityLevel ? ` (${esc(cfg.qualityLevel)})` : ''} · ${cfg.outputMode === 'replace' ? 'replacing originals' : 'separate folder'} · verify ${esc(cfg.outputMode === 'replace' ? 'full' : cfg.verifyMode || 'full')}${cfg.autoConvert ? ' · automatic' : ''}</p>
         <h2 style="font-size:30px;font-weight:250;margin:6px 0 16px">${esc(recovery ? (snap.startupRecovering ? 'Recovering the job' : 'A clip needs attention') : STATE_TEXT[snap.state] || snap.state)}</h2>`;
       const statsHtml = `        <div class="enc-stats">
           <div class="stat"><span class="stat-label">Clips</span><span class="stat-val">${c.done} / ${c.total}</span>${meter(c.fraction * 100)}</div>
@@ -251,7 +251,7 @@ export default {
         includedGroups: included,
         groupOrder: [...form.groups],
         replacementConfirmed: replace ? confirmed : false,
-        verifyMode: form.verifyMode
+        verifyMode: replace ? 'full' : form.verifyMode
       };
       if (!replace && !cfg.destinationRoot) throw new Error('Choose a folder for the converted copies.');
       if (form.profileId === 'custom') cfg.bitrateKbps = Math.round(Number(form.bitrateKbps));
@@ -296,7 +296,7 @@ export default {
           ${replace ? `<label class="check note warn" style="padding:6px 14px"><input type="checkbox" id="f-confirm"${confirmed ? ' checked' : ''}> I understand the originals of ${esc(v.name)} are replaced by the verified, smaller files.</label>`
             : `<div class="row" style="align-items:flex-end"><label class="field" style="flex:1;min-width:220px">Folder for the copies<input class="input mono" id="f-dest" value="${esc(destFor(v))}" autocomplete="off" spellcheck="false"></label><button class="btn" type="button" id="f-browse">${icon('folder')} Browse</button></div>`}
           <div class="form">
-            <div class="field">Verify<div class="seg big" role="group" aria-label="Verify">${[['quick', 'Quick'], ['full', 'Full (decode every frame)']].map(([k, l]) => `<button type="button" data-f="verifyMode" data-v="${k}" aria-pressed="${form.verifyMode === k}">${l}</button>`).join('')}</div></div>
+            <div class="field">Verify<div class="seg big" role="group" aria-label="Verify">${[['quick', 'Quick'], ['full', 'Full (decode every frame)']].map(([k, l]) => `<button type="button" data-f="verifyMode" data-v="${k}" aria-pressed="${(form.outputMode === 'replace' ? 'full' : form.verifyMode) === k}">${l}</button>`).join('')}</div>${form.outputMode === 'replace' ? '<p class="muted small">Replacing originals always uses Full.</p>' : ''}</div>
             ${multiDevice() ? '' : `<div class="field">Conversions at once<div class="stepper" role="group" aria-label="Conversions at once"><button class="btn ghost" type="button" data-fc="-1" aria-label="Fewer">−</button><output id="f-conc">${form.concurrency}</output><button class="btn ghost" type="button" data-fc="1" aria-label="More">+</button></div></div>`}
           </div>
           ${multiDevice() ? `<div class="field">Conversions at once, per device<div class="lane-list">${laneSteppers([], false)}</div></div>` : ''}

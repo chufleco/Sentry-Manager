@@ -262,6 +262,8 @@ export const DEFAULTS = {
   catchUp: true,
   order: ['SavedClips', 'SentryClips', 'RecentClips'],
   included: { SavedClips: true, SentryClips: true, RecentClips: true },
+  // clips in no Tesla clip folder (an app's imports, a hand-made copy): left alone unless chosen
+  other: false,
 };
 
 export function levelOf(config) {
@@ -295,7 +297,7 @@ export function toVehicleConfig(choice, vehicle, existing) {
     Object.entries(existing || {}).filter(([key]) => CONFIG_FIELDS.has(key)),
   );
   const selected = {
-    includedGroups: choice.order.filter((group) => choice.included[group]),
+    includedGroups: [...choice.order.filter((group) => choice.included[group]), ...(choice.other ? ['OtherClips'] : [])],
     groupOrder: [...choice.order],
     keepRecent: choice.keep == null ? null : { days: choice.keep, zone: vehicle.timezone },
   };
@@ -371,6 +373,8 @@ export function fromSaved(config, settings) {
     choice.included = Object.fromEntries(
       DEFAULTS.order.map((group) => [group, included.includes(group)]),
     );
+    // (a setup that never chose groups converts every folder: Other included)
+    choice.other = !config.includedGroups || config.includedGroups.includes('OtherClips');
   }
   if (settings) {
     const schedule = settings.schedule;

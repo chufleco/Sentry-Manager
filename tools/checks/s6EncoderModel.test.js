@@ -464,8 +464,18 @@ test('a new guided config sends the complete replacement payload and round-trips
   assert.deepEqual(model.fromSaved(config, model.toAutoSettings(choice(), 'Europe/London')), {
     keep: 30, level: 'med', when: 'night', hour: 2, weekday: 0, day: 1,
     offPeak: false, catchUp: true, order: groups,
-    included: { SavedClips: true, SentryClips: true, RecentClips: true },
+    included: { SavedClips: true, SentryClips: true, RecentClips: true }, other: false,
   });
+});
+
+test('clips in other folders are only shrunk when Other is switched on, and a setup without groups shows it on', () => {
+  const off = model.toVehicleConfig(freeze(choice()), freeze(vehicle));
+  assert.deepEqual(off.includedGroups, groups);
+  const on = model.toVehicleConfig(freeze({ ...choice(), other: true }), freeze(vehicle));
+  assert.deepEqual(on.includedGroups, [...groups, 'OtherClips']);
+  assert.equal(model.fromSaved(on).other, true);
+  assert.equal(model.fromSaved(off).other, false);
+  assert.equal(model.fromSaved({ ...off, includedGroups: undefined }).other, true);
 });
 
 test('guided changes preserve hidden settings and lanes, while clearing Expert encoding overrides', () => {

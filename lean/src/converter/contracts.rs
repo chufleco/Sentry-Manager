@@ -74,18 +74,16 @@ pub fn is_valid_verify_mode(m: &str) -> bool {
     VERIFY_MODES.contains(&m)
 }
 
-/// effectiveVerifyMode(config): replacing originals never runs with verification off.
+/// effectiveVerifyMode(config): replacing originals always decodes the whole replacement
+/// first, since the original is deleted once it is saved (Quick never decodes a picture).
 pub fn effective_verify_mode(verify_mode: Option<&str>, output_mode: Option<&str>) -> &'static str {
-    let mode = match verify_mode {
+    if output_mode == Some("replace") {
+        return "full";
+    }
+    match verify_mode {
         Some("off") => "off",
         Some("quick") => "quick",
-        Some("full") => "full",
         _ => "full",
-    };
-    if output_mode == Some("replace") && mode == "off" {
-        "quick"
-    } else {
-        mode
     }
 }
 
@@ -355,7 +353,9 @@ mod tests {
         assert!(!is_within_profile(1000, 821, "balanced"));
         assert!(is_within_profile(1000, 1, "aggressive"));
         assert!(!has_size_target("custom") && !has_size_target("quality") && !has_size_target("smallest") && has_size_target("balanced"));
-        assert_eq!(effective_verify_mode(Some("off"), Some("replace")), "quick");
+        assert_eq!(effective_verify_mode(Some("off"), Some("replace")), "full");
+        assert_eq!(effective_verify_mode(Some("quick"), Some("replace")), "full");
+        assert_eq!(effective_verify_mode(Some("quick"), Some("separate")), "quick");
         assert_eq!(effective_verify_mode(Some("off"), Some("separate")), "off");
         assert_eq!(effective_verify_mode(None, None), "full");
         assert!(is_device_id("cpu") && is_device_id("pci:0000:01:00.0") && is_device_id("node:abcdef012345") && is_device_id("node:abcdef012345@cpu"));

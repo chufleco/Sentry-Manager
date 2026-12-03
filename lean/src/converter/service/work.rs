@@ -20,6 +20,9 @@ pub struct Cleanup {
     pub own: Own,
 }
 
+/// How often a worker waiting on a hot CPU looks again.
+const HOT_RECHECK: std::time::Duration = std::time::Duration::from_secs(15);
+
 impl Cleanup {
     fn done() -> Cleanup {
         Cleanup { cleaned: true, recovery_required: false, pending: vec![], own: Own::default() }
@@ -869,6 +872,28 @@ impl Service {
         r
     }
 
+    /// Waits before the next clip while the host says the CPU is too hot; a cancel, stop
+    /// or pause ends the wait (the pause is then waited out as usual).
+    fn wait_while_hot(&self, rt: &Arc<Runtime>) -> SResult<()> {
+        let Some(hot) = self.0.o.too_hot.clone() else { return Ok(()) };
+        let mut said = false;
+        while let Some(c) = hot() {
+            if !said {
+                log_line(format!("[CONVERTER] CPU at {c:.0} °C: the next clip waits until it cools down"));
+                said = true;
+            }
+            let s = rt.lock();
+            if s.cancel_requested || s.stop_requested || s.recovery_required || s.pause_requested || s.stopped() {
+                return Ok(());
+            }
+            drop(rt.cv.wait_timeout(s, HOT_RECHECK).unwrap_or_else(|p| p.into_inner()));
+        }
+        if said {
+            log_line("[CONVERTER] CPU cooled down: conversion goes on".into());
+        }
+        Ok(())
+    }
+
     // ---- workers
 
     /// startMissingWorkers(runtime): the workers each lane is missing
@@ -927,6 +952,8 @@ impl Service {
                     }
                 }
                 self.wait_while_paused(rt)?;
+                self.wait_while_hot(rt)?;
+                self.wait_while_paused(rt)?;
                 {
                     let mut s = rt.lock();
                     if s.stopped() {
@@ -981,6 +1008,12 @@ impl Service {
                     // this original. Never encode, copy or remember a deferral.
                     self.item_patch(rt, &next, vec![("state", Some(ItemState::Skipped.into())),
                         ("eligibleVideo", Some(json!(false))), ("resultCode", Some(json!("auto-deferred")))], vec![])?;
+                    continue;
+                }
+                if self.0.o.hold_item.as_ref().is_some_and(|hold| hold(&config, &item)) {
+                    // (protected or still arriving since it was found: left as it is, tried again later)
+                    self.item_patch(rt, &next, vec![("state", Some(ItemState::Skipped.into())),
+                        ("eligibleVideo", Some(json!(false))), ("resultCode", Some(json!("held")))], vec![])?;
                     continue;
                 }
                 if let Err(e)=self.folder_preflight(rt,&item) {
@@ -1749,7 +1782,12 @@ impl Service {
             super::super::folder_access::check_item(&config, &item.v)?;
             let op = Op { prepared: Some(&prepared), persist: Some(&common), ..Default::default() };
             if replace {
-                self.0.o.staging.swap_replacement(&op).map_err(Fail::from)
+                let held = || Fail { code: Some("CLIP_HELD".into()), retryable: false,
+                    detail: Some("the recording was protected while this clip converted: the original is kept".into()), ..Default::default() };
+                let mut out = None;
+                let mut swap = || out = Some(if self.0.o.hold_item.as_ref().is_some_and(|hold| hold(&config, &item.v)) { Err(held()) } else { self.0.o.staging.swap_replacement(&op).map_err(Fail::from) });
+                match &self.0.o.swap_gate { Some(gate) => gate(&item.v, &mut swap), None => swap() }
+                out.unwrap_or_else(|| Err(held()))
             } else {
                 self.update(rt, |s| {
                     let e = s.item(&id).unwrap_or(Value::Null);
@@ -1952,11 +1990,13 @@ impl Service {
         let folder_blocked = e.is("FOLDER_NOT_WRITABLE") && !cleanup.recovery_required && !stopped && !terminally;
         if folder_blocked { self.refresh_folder_warning(rt, true)?; }
         let in_use = e.is("CLIP_IN_USE") && cleanup.cleaned;
-        let next = if stopped { ItemState::Queued } else if terminally { ItemState::Cancelled } else if folder_blocked || in_use {ItemState::Skipped} else { ItemState::Failed };
+        // (protected while it converted: kept as it is, as a clip held before it starts)
+        let held = e.is("CLIP_HELD") && cleanup.cleaned && !stopped && !terminally;
+        let next = if stopped { ItemState::Queued } else if terminally { ItemState::Cancelled } else if folder_blocked || in_use || held {ItemState::Skipped} else { ItemState::Failed };
         let changes: Changes = vec![
             ("state", Some(next.into())),
-            ("failure", if stopped || terminally { None } else { Some(json!({ "code": code, "retryable": retryable })) }),
-            ("resultCode", if journal_paused { Some(json!("journal-space-low")) } else if memory_paused {Some(json!("gpu-memory-retry"))} else if stopped && cleanup.cleaned { None } else { Some(json!(if !cleanup.cleaned && !folder_blocked { "cleanup-pending".to_string() } else { code.clone() })) }),
+            ("failure", if stopped || terminally || held { None } else { Some(json!({ "code": code, "retryable": retryable })) }),
+            ("resultCode", if journal_paused { Some(json!("journal-space-low")) } else if memory_paused {Some(json!("gpu-memory-retry"))} else if held {Some(json!("held"))} else if stopped && cleanup.cleaned { None } else { Some(json!(if !cleanup.cleaned && !folder_blocked { "cleanup-pending".to_string() } else { code.clone() })) }),
             ("ownedPaths", if !cleanup.cleaned { Some(Value::Object(own.paths.clone())) } else { None }),
             ("ownedArtifacts", if !cleanup.cleaned { Some(Value::Object(own.arts.clone())) } else { None }),
             ("publicationArtifact", if !cleanup.cleaned { own.publication.clone() } else { None }),

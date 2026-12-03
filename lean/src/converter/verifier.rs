@@ -1049,7 +1049,9 @@ fn verify_owned_snapshot(o: &VerifyOptions, profile_id: &str, sb: u64, ob: u64, 
     // A guessed nominal rate is not evidence that a short sample may be
     // rounded away. These clips need every frame and every tiny interval.
     let tiny_samples = st.min_us < 1_000;
-    let tol_frames = if vfr.is_some() && !tiny_samples { 1 } else { 0 };
+    // Full verification (always used before an original is replaced) needs every frame:
+    // a variable-rate clip one frame short keeps its original.
+    let tol_frames = if vfr.is_some() && !tiny_samples && mode != "full" { 1 } else { 0 };
     let frame_delta = (src.expected.len() as i64 - n as i64).abs();
     let undecodable = |m: &mut Map<String, Value>| {
         if src.undecodable_frames > 0 {

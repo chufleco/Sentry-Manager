@@ -973,6 +973,69 @@ fn running_auto_job_defers_queued_clip_after_group_is_disabled() { running_job_o
 fn running_manual_job_ignores_changed_auto_rules() { running_job_obeys_changed_auto_rules(true, false); }
 
 #[test]
+fn a_clip_protected_while_a_manual_job_runs_keeps_its_original() {
+    use std::sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc};
+    use std::time::Duration;
+    if !available() {
+        eprintln!("skipped: needs ffmpeg with libx265 and node");
+        return;
+    }
+    let temp = super::super::testutil::tempdir().unwrap();
+    let base = temp.path();
+    let folder = base.join("footage/TeslaCam/SavedClips/2026-11-25_15-31-19");
+    fs::create_dir_all(&folder).unwrap();
+    for dir in ["data", "temp", "out"] { fs::create_dir_all(base.join(dir)).unwrap(); }
+    let first = folder.join("2026-11-25_15-27-11-front.mp4");
+    let second = folder.join("2026-11-25_15-28-11-front.mp4");
+    let made = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=12:duration=2",
+        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "15"]).arg(&first).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    fs::copy(&first, &second).unwrap();
+    let (before, before_first) = (sha(&second), sha(&first));
+    let (entered, reached) = mpsc::channel();
+    let (release, resume) = mpsc::channel::<()>();
+    let resume = Mutex::new(resume);
+    let encodes = Arc::new(AtomicUsize::new(0));
+    let seen = encodes.clone();
+    let protected = Arc::new(AtomicBool::new(false));
+    let mut options = RuntimeOptions::new(base.join("data"), base.join("temp"), fixtures().ffmpeg.to_str().unwrap(), "ffprobe");
+    options.auto_timer = false;
+    // the whole recording is protected: the clip in hand is kept at its swap, the next before it starts
+    let flag = protected.clone();
+    options.hold_discovered = Some(Arc::new(move |_c: &Value, _d: &Value| flag.load(Ordering::SeqCst)));
+    let gated = Arc::new(AtomicUsize::new(0));
+    let g = gated.clone();
+    options.swap_gate = Some(Arc::new(move |_item: &Value, f: &mut dyn FnMut()| { g.fetch_add(1, Ordering::SeqCst); f() }));
+    options.tune = Some(Box::new(move |o| {
+        o.on_spawn = Some(Arc::new(move |_| {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                entered.send(()).unwrap();
+                resume.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+        }));
+    }));
+    let c = Converter::open(options).unwrap();
+    c.start().unwrap();
+    let id = c.service.start(&config(base, "replace", "direct", 1)).unwrap();
+    reached.recv_timeout(Duration::from_secs(30)).unwrap();
+    // the person protects the recording while the first clip converts
+    protected.store(true, Ordering::SeqCst);
+    release.send(()).unwrap();
+    let job = c.service.when_idle(&id).unwrap();
+    assert_eq!(job["state"], "completed", "{job}");
+    let item = job["items"].as_array().unwrap().iter().find(|i| i["sourcePath"] == second.to_str().unwrap()).unwrap();
+    assert_eq!(item["state"], "skipped", "{item}");
+    assert_eq!(item["resultCode"], "held");
+    assert_eq!(sha(&second), before, "the protected original is kept as it was");
+    let in_hand = job["items"].as_array().unwrap().iter().find(|i| i["sourcePath"] == first.to_str().unwrap()).unwrap();
+    assert_eq!((&in_hand["state"], &in_hand["resultCode"], in_hand.get("failure").unwrap_or(&Value::Null)), (&json!("skipped"), &json!("held"), &Value::Null), "{in_hand}");
+    assert_eq!(sha(&first), before_first, "the clip converting when it was protected keeps its original");
+    assert_eq!(gated.load(Ordering::SeqCst), 1, "the last check and the swap ran inside the gate");
+    assert_eq!(encodes.load(Ordering::SeqCst), 1);
+    c.shutdown();
+}
+
+#[test]
 fn stopped_between_two_clips_the_job_carries_on_after_the_restart() {
     if !available() {
         eprintln!("skipped: needs ffmpeg with libx265 and node");

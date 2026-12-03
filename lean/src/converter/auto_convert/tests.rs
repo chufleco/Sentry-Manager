@@ -797,6 +797,28 @@ fn preview_blocked_manual_resume_is_retried_next_tick() {
 }
 
 #[test]
+fn clips_in_no_clip_folder_wait_unless_the_setup_names_other() {
+    let d = tempdir().unwrap();
+    let s = Arc::new(FakeService::default());
+    let auto = Auto::new(opts(s.clone(), scanner_of(Default::default(), Default::default()), d.path()));
+    let mut config = car(d.path().to_str().unwrap(), "h265");
+    config["includedGroups"] = json!(["SavedClips", "SentryClips"]);
+    auto.configure(&json!({ "enabled": true, "intervalMinutes": 60, "window": null, "config": config })).unwrap();
+    wait_ticks(&auto);
+    let mut job = config.clone();
+    job["autoConvert"] = json!(true);
+    let mut imported = clip("Imported/2026-01-02_13-49-16/2026-01-02_13-38-41-back.mp4", 100);
+    imported["group"] = Value::Null;
+    let mut saved = clip("SavedClips/2026-10-19_10-00-00/2026-10-19_09-59-00-front.mp4", 100);
+    saved["group"] = json!("SavedClips");
+    assert!(auto.is_known(&job, &imported), "Other is not in the setup: the import waits");
+    assert!(!auto.is_known(&job, &saved));
+    config["includedGroups"] = json!(["SavedClips", "SentryClips", "OtherClips"]);
+    auto.configure(&json!({ "enabled": true, "intervalMinutes": 60, "window": null, "config": config })).unwrap();
+    assert!(!auto.is_known(&job, &imported));
+}
+
+#[test]
 fn real_preview_lease_preserves_auto_and_manual_resume_ownership() {
     use crate::converter::runtime::{Converter, RuntimeOptions};
     for automatic in [true, false] {

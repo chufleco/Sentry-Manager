@@ -167,7 +167,10 @@ pub fn with_lock<T>(app: &App, vid: &str, f: impl FnOnce() -> T) -> T {
 }
 
 /// Protect or unprotect files, never in the middle of moving one of their recordings.
+/// (Waits for a converter replacing one of the vehicle's originals right now to finish.)
 pub fn set_protected(app: &App, vid: &str, rels: &[String], on: bool) -> Res<()> {
+    let gate = app.footage.protect_gate(vid);
+    let _gate = gate.write().unwrap_or_else(|e| e.into_inner());
     Ok(with_lock(app, vid, || app.core.db().set_protected(vid, rels, on))?)
 }
 

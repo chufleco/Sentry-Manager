@@ -557,12 +557,31 @@ pub fn spawn(srv: &Arc<Server>) {
                 o.before_replace_original = s.arrival().map(|a| a.before_replace_fn());
                 // clips Sentry USB is still copying are held back (sentryUsb.holds)
                 let w = Arc::downgrade(&s);
+                // and clips of a recording protected in Footage are never converted
                 o.hold_discovered = Some(Arc::new(move |_config: &Value, discovered: &Value| {
-                    w.upgrade().is_some_and(|srv| super::arrival::holds(&srv, discovered["sourcePath"].as_str().unwrap_or("")))
+                    let path = discovered["sourcePath"].as_str().unwrap_or("");
+                    w.upgrade().is_some_and(|srv| super::arrival::holds(&srv, path) || protected_clip(&srv, path))
+                }));
+                let w = Arc::downgrade(&s);
+                o.swap_gate = Some(Arc::new(move |item: &Value, f: &mut dyn FnMut()| {
+                    let path = item["sourcePath"].as_str().unwrap_or("");
+                    let srv = w.upgrade();
+                    let vid = srv.as_ref().and_then(|srv| {
+                        crate::footage::vehicles::vehicle_root_or_unknown(srv.app().vehicles.list(), std::path::Path::new(path), |_| true).ok().flatten().map(|(v, _)| v.id)
+                    });
+                    match (&srv, vid) {
+                        (Some(srv), Some(vid)) => {
+                            let gate = srv.app().footage.protect_gate(&vid);
+                            let _shared = gate.read().unwrap_or_else(|e| e.into_inner());
+                            f()
+                        }
+                        _ => f(),
+                    }
                 }));
                 o.power_meter = Some(meter.clone());
                 o.originals_bin = Some(Arc::new(OriginalsBin { srv: Arc::downgrade(&s) }));
                 o.is_cheap_now = Some(cheap_now(st.db.clone(), st.logger.scope("converter")));
+                o.too_hot = Some(Arc::new(CpuHeat::from_env()).hook());
                 o.nodes = s.nodes().map(|n| {
                     let remote: Arc<dyn crate::nodes::lanes::RemoteNodes> = Arc::new(n.nodes.clone());
                     Arc::new(crate::converter::service::lanes::FromNodes(remote)) as Arc<dyn crate::converter::service::lanes::NodeLanes>
@@ -641,6 +660,168 @@ pub fn spawn(srv: &Arc<Server>) {
             }
         })
         .ok();
+}
+
+/// The CPU's heat as conversion sees it: a clip does not start at `limit` °C or more, and
+/// once held back none starts again until the CPU is below `limit - COOL_MARGIN`.
+/// CONVERT_MAX_CPU_TEMP sets the limit (0 turns it off); 95 °C by default, just under where
+/// desktop CPUs throttle themselves, so a PC that runs warm keeps converting at full speed.
+struct CpuHeat {
+    limit: f64,
+    /// while held back: the last reading, and how many checks in a row could not read one
+    hot: Mutex<Option<(f64, u32)>>,
+}
+
+const COOL_MARGIN: f64 = 7.0;
+
+impl CpuHeat {
+    fn from_env() -> CpuHeat {
+        let limit = std::env::var("CONVERT_MAX_CPU_TEMP").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(95.0);
+        CpuHeat { limit, hot: Mutex::new(None) }
+    }
+
+    fn hook(self: Arc<Self>) -> Arc<dyn Fn() -> Option<f64> + Send + Sync> {
+        Arc::new(move || self.held_back_reading(|| cpu_temp_c(std::path::Path::new("/sys"))))
+    }
+
+    /// Some(°C) while clips are held back. A temperature that can't be read holds nothing
+    /// back, except for a minute while already held (a missed reading is not a cool CPU).
+    #[cfg(test)]
+    fn held_back(&self, temp: Option<f64>) -> Option<f64> {
+        self.held_back_reading(|| temp)
+    }
+
+    /// (the sensor is read inside the lock: a reading taken earlier never overrides a newer one)
+    fn held_back_reading(&self, read: impl FnOnce() -> Option<f64>) -> Option<f64> {
+        if self.limit <= 0.0 {
+            return None;
+        }
+        // (one decision at a time: two workers never both read "cool" from a stale flag)
+        let mut hot = self.hot.lock().unwrap_or_else(|p| p.into_inner());
+        let temp = read();
+        let resume_below = (self.limit - COOL_MARGIN).max(self.limit / 2.0);
+        *hot = match (temp, *hot) {
+            (Some(t), Some(_)) => (t >= resume_below).then_some((t, 0)),
+            (Some(t), None) => (t >= self.limit).then_some((t, 0)),
+            (None, Some((last, misses))) => (misses < 3).then_some((last, misses + 1)),
+            (None, None) => None,
+        };
+        hot.map(|(t, _)| t)
+    }
+}
+
+/// The hottest CPU sensor (coretemp, k10temp and the like), else the CPU thermal zone, in °C.
+fn cpu_temp_c(sys: &std::path::Path) -> Option<f64> {
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().and_then(|s| s.trim().parse::<f64>().ok()).map(|m| m / 1000.0);
+    let mut best: Option<f64> = None;
+    for e in std::fs::read_dir(sys.join("class/hwmon")).into_iter().flatten().flatten() {
+        let name = std::fs::read_to_string(e.path().join("name")).unwrap_or_default();
+        if !matches!(name.trim(), "coretemp" | "k10temp" | "zenpower" | "cpu_thermal") {
+            continue;
+        }
+        for f in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+            let n = f.file_name().to_string_lossy().to_string();
+            if n.starts_with("temp") && n.ends_with("_input") {
+                if let Some(t) = read(f.path()) {
+                    best = Some(best.map_or(t, |b: f64| b.max(t)));
+                }
+            }
+        }
+    }
+    best.or_else(|| {
+        std::fs::read_dir(sys.join("class/thermal")).into_iter().flatten().flatten()
+            .find(|z| std::fs::read_to_string(z.path().join("type")).is_ok_and(|t| t.contains("x86_pkg_temp") || t.contains("cpu")))
+            .and_then(|z| read(z.path().join("temp")))
+    })
+}
+
+#[cfg(test)]
+mod cpu_heat_tests {
+    use super::*;
+
+    #[test]
+    fn clips_wait_at_the_limit_and_start_again_once_cooler_by_the_margin() {
+        let h = CpuHeat { limit: 85.0, hot: Mutex::new(None) };
+        assert_eq!(h.held_back(Some(84.0)), None);
+        assert_eq!(h.held_back(Some(85.0)), Some(85.0));
+        assert_eq!(h.held_back(Some(80.0)), Some(80.0), "still too warm to start again");
+        assert_eq!(h.held_back(Some(77.9)), None);
+        assert_eq!(h.held_back(Some(84.9)), None);
+        assert_eq!(h.held_back(None), None, "an unreadable sensor holds nothing back");
+        assert_eq!(h.held_back(Some(90.0)), Some(90.0));
+        assert_eq!(h.held_back(None), Some(90.0), "a missed reading while hot is not a cool CPU");
+        assert_eq!(h.held_back(None), Some(90.0));
+        assert_eq!(h.held_back(None), Some(90.0));
+        assert_eq!(h.held_back(None), None, "a sensor gone for a minute holds nothing back");
+        let low = CpuHeat { limit: 6.0, hot: Mutex::new(None) };
+        assert_eq!(low.held_back(Some(6.0)), Some(6.0));
+        assert_eq!(low.held_back(Some(2.9)), None, "a limit under the margin still resumes");
+        let off = CpuHeat { limit: 0.0, hot: Mutex::new(None) };
+        assert_eq!(off.held_back(Some(99.0)), None);
+    }
+
+    #[test]
+    fn a_saved_or_sentry_clip_belongs_to_its_event_folder() {
+        assert_eq!(event_folder("SentryClips/2026-11-25_15-31-19/2026-11-25_15-27-11-front.mp4"), Some("SentryClips/2026-11-25_15-31-19"));
+        assert_eq!(event_folder("SavedClips/2026-01-07_14-44-52/event.json"), Some("SavedClips/2026-01-07_14-44-52"));
+        assert_eq!(event_folder("RecentClips/2026-12-01/2026-12-01_13-55-11-front.mp4"), None, "a Recent day is not one recording");
+        assert_eq!(event_folder("SentryClips/loose.mp4"), None);
+        assert_eq!(event_folder("Imported/2026-01-14_15-52-41/a.mp4"), None);
+        assert_eq!(event_folder("TeslaCam/SavedClips/2026-11-10_06-00-00/2026-11-10_05-59-00-back.mp4"), Some("TeslaCam/SavedClips/2026-11-10_06-00-00"));
+        assert_eq!(event_folder("TeslaCam/sentryclips/2026-11-10_06-00-00/a.mp4"), Some("TeslaCam/sentryclips/2026-11-10_06-00-00"));
+        assert_eq!(event_folder("TeslaCam/SavedClips/loose.mp4"), None);
+    }
+
+    #[test]
+    fn the_hottest_cpu_sensor_is_read() {
+        let d = crate::converter::testutil::tempdir().unwrap();
+        let chip = d.path().join("class/hwmon/hwmon3");
+        std::fs::create_dir_all(&chip).unwrap();
+        std::fs::write(chip.join("name"), "coretemp\n").unwrap();
+        std::fs::write(chip.join("temp1_input"), "71000\n").unwrap();
+        std::fs::write(chip.join("temp2_input"), "88000\n").unwrap();
+        let nvme = d.path().join("class/hwmon/hwmon1");
+        std::fs::create_dir_all(&nvme).unwrap();
+        std::fs::write(nvme.join("name"), "nvme\n").unwrap();
+        std::fs::write(nvme.join("temp1_input"), "95000\n").unwrap();
+        assert_eq!(cpu_temp_c(d.path()), Some(88.0));
+    }
+}
+
+/// A clip of a recording protected in Footage. A protection that can't be read holds the clip
+/// back too: the converter replaces originals, and protected footage stays as it is.
+fn protected_clip(s: &Server, abs: &str) -> bool {
+    if abs.is_empty() {
+        return true;
+    }
+    let app = s.app();
+    let (v, root) = match crate::footage::vehicles::vehicle_root_or_unknown(app.vehicles.list(), std::path::Path::new(abs), |_| true) {
+        Ok(Some(found)) => found,
+        // not a vehicle's clip: nothing in Footage can protect it
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    let real = crate::footage::safe_fs::resolve(std::path::Path::new(abs));
+    let Ok(rel) = real.strip_prefix(&root) else { return true };
+    let rel = rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+    let db = app.core.db();
+    db.is_protected(&v.id, &rel).unwrap_or(true) || event_folder(&rel).is_some_and(|dir| db.is_protected_under(&v.id, dir).unwrap_or(true))
+}
+
+/// The event folder of a Saved or Sentry clip (one recording, protected as a whole).
+/// The group folder may sit anywhere in the path (`TeslaCam/SavedClips/...`), as Footage reads it.
+fn event_folder(rel: &str) -> Option<&str> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut start = 0;
+    for (i, part) in parts.iter().enumerate() {
+        let group = part.eq_ignore_ascii_case("SavedClips") || part.eq_ignore_ascii_case("SentryClips");
+        // the group, then the event folder, then at least the clip's own name
+        if group && i + 2 < parts.len() {
+            return Some(&rel[..start + part.len() + 1 + parts[i + 1].len()]);
+        }
+        start += part.len() + 1;
+    }
+    None
 }
 
 /// POST /api/converter/invoke/:name

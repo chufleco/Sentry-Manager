@@ -418,6 +418,7 @@ async function renderWizard(mount, ctx, auto, editing, show) {
       <div class="encoder-subhead"><h3 id="encoder-order-heading">What gets shrunk first</h3><p>Matters most on the first run, when there's a lot to catch up on. Turn a kind off to keep it as recorded for good.</p></div>
       <ol class="encoder-order" data-order aria-labelledby="encoder-order-heading"></ol>
       <p class="encoder-estimate-note" id="encoder-order-help">At least one kind must stay included.</p>
+      <label class="encoder-ord encoder-other"><div class="encoder-group-copy"><b>Other folders</b><span>Clips outside Tesla's SavedClips, SentryClips and RecentClips folders, for example another app's imports. Off: kept as recorded.</span></div><span class="encoder-include"><input class="toggle-switch" type="checkbox" role="switch" data-other aria-label="Shrink clips in other folders"></span></label>
     </section>
     <section data-encoder-step="2" hidden aria-labelledby="encoder-step-2-heading">
       <div class="encoder-eyebrow">Step 2 of 4</div><h2 id="encoder-step-2-heading" tabindex="-1">How much space should older footage save?</h2>
@@ -834,6 +835,9 @@ async function renderWizard(mount, ctx, auto, editing, show) {
     const replacement = mount.querySelector(`[data-move="${button.dataset.move}"][data-direction="${button.dataset.direction}"]`);
     (replacement.disabled ? mount.querySelector(`[data-move="${button.dataset.move}"]:not(:disabled)`) : replacement).focus();
   };
+  const otherSwitch = mount.querySelector('[data-other]');
+  otherSwitch.checked = Boolean(choice.other);
+  otherSwitch.onchange = () => { choice.other = otherSwitch.checked; };
   mount.querySelector('[data-order]').onchange = (event) => {
     const input = event.target.closest('[data-include]');
     if (!input) return;

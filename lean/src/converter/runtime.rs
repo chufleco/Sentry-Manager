@@ -40,10 +40,14 @@ pub struct RuntimeOptions {
     pub gpu_decode: bool,
     /// clips the host holds back for now (Sentry USB copies in progress)
     pub hold_discovered: Option<Arc<dyn Fn(&Value, &Value) -> bool + Send + Sync>>,
+    /// see service::Options::swap_gate
+    pub swap_gate: Option<Arc<dyn Fn(&Value, &mut dyn FnMut()) + Send + Sync>>,
     /// energy per benchmark level (the stats engine's RAPL reading)
     pub power_meter: Option<Arc<dyn super::benchmark::PowerMeter>>,
     /// the cheapest electricity rate is in force now (automatic conversion's off-peak window)
     pub is_cheap_now: Option<Arc<dyn Fn(i64) -> Option<bool> + Send + Sync>>,
+    /// see service::Options::too_hot
+    pub too_hot: Option<Arc<dyn Fn() -> Option<f64> + Send + Sync>>,
     /// automatic conversion ticks on its own (false in tests)
     pub auto_timer: bool,
     /// the helper servers (nodes::main_side::Nodes): their devices as lanes,
@@ -56,7 +60,7 @@ pub struct RuntimeOptions {
 
 impl RuntimeOptions {
     pub fn new(data_path: PathBuf, temp_path: PathBuf, ffmpeg: &str, ffprobe: &str) -> RuntimeOptions {
-        RuntimeOptions { data_path, temp_path, ffmpeg: ffmpeg.into(), ffprobe: ffprobe.into(), before_replace_original: None, tools: None, tune: None, hooks: None, encoders: None, discovery: None, gpu_decode: true, hold_discovered: None, power_meter: None, is_cheap_now: None, auto_timer: true, nodes: None, originals_bin: None }
+        RuntimeOptions { data_path, temp_path, ffmpeg: ffmpeg.into(), ffprobe: ffprobe.into(), before_replace_original: None, tools: None, tune: None, hooks: None, encoders: None, discovery: None, gpu_decode: true, hold_discovered: None, swap_gate: None, power_meter: None, is_cheap_now: None, too_hot: None, auto_timer: true, nodes: None, originals_bin: None }
     }
 }
 
@@ -215,10 +219,14 @@ impl Converter {
         // skipDiscovered: clips an earlier automatic run handled, and clips the host holds back
         let hold = o.hold_discovered.clone();
         let auto_cell: Arc<std::sync::OnceLock<Arc<super::auto_convert::Auto>>> = Arc::new(std::sync::OnceLock::new());
-        let held = move |c: &Value, d: &Value| hold.as_ref().is_some_and(|h| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h(c, d))).unwrap_or(false));
+        let held = move |c: &Value, d: &Value| hold.as_ref().is_some_and(|h| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h(c, d))).unwrap_or(true));
         let held = Arc::new(held);
         let (cell, h2) = (auto_cell.clone(), held.clone());
         so.skip_discovered = Some(Arc::new(move |c: &Value, d: &Value| cell.get().is_some_and(|a| a.is_known(c, d)) || h2(c, d)));
+        let h4 = held.clone();
+        so.hold_item = Some(Arc::new(move |c: &Value, d: &Value| h4(c, d)));
+        so.swap_gate = o.swap_gate.clone();
+        so.too_hot = o.too_hot.clone();
         if let Some(t) = o.tune {
             t(&mut so);
         }

@@ -112,7 +112,7 @@ function configFrom(ch, v) {
     groupOrder: [...GROUPS],
     replacementConfirmed: ch.mode === 'replace',
     ...parallelConfig(),
-    verifyMode: ch.verify
+    verifyMode: ch.mode === 'replace' ? 'full' : ch.verify
   };
 }
 
@@ -199,7 +199,7 @@ async function overview(ctx) {
         ['Footage', `<span class="mono">${esc(snap.config?.sourceRoot || '')}</span>`],
         ['Copies go to', snap.config?.outputMode === 'replace' ? 'Replace the originals after checking' : `<span class="mono">${esc(snap.config?.destinationRoot || '')}</span>`],
         ['Format', esc(`${CODEC_WORD[snap.config?.codec] || ''} · ${PROFILE_WORD[snap.config?.profileId] || snap.config?.profileId || ''}${snap.config?.qualityLevel ? ` (${QUALITY_WORD[snap.config.qualityLevel]})` : ''}`)],
-        ['Checking', snap.config?.verifyMode === 'full' ? 'Thorough (decodes every frame)' : 'Quick (streams, length, frames, driving data)'],
+        ['Checking', snap.config?.verifyMode === 'full' || snap.config?.outputMode === 'replace' ? 'Thorough (decodes every frame)' : 'Quick (streams, length, frames, driving data)'],
         ['Kinds', esc((snap.config?.includedGroups || []).map((g) => GROUP_WORD[g] || g).join(', '))],
         ['Original size', summary ? bytes(summary.sourceVideoBytes) : bytes(snap.counters?.sourceVideoBytes)],
         ['New size', summary ? bytes(summary.outputVideoBytes) : bytes(snap.counters?.outputVideoBytes)],
@@ -577,7 +577,7 @@ async function wizard(ctx) {
         <div class="choices compact" role="group" aria-label="How much smaller">${[['conservative', 'Light', 'About 5% smaller, looks identical'], ['balanced', 'Balanced', 'About 20% smaller. Recommended'], ['aggressive', 'Strong', 'About half the size'], ['quality', 'Constant quality', 'Size varies: still scenes shrink most']].map(([p, t, d]) => `<button type="button" class="choice" data-profile="${p}" aria-pressed="${ch.profile === p}"><span><b>${t}</b><span>${d}</span></span></button>`).join('')}</div>
         ${ch.profile === 'quality' ? `<label class="check" style="margin-top:14px"><input type="checkbox" id="keeplarger"${ch.keepLarger ? ' checked' : ''}> <span>Always convert, even a clip that comes out a little larger (after two tries at a lower bitrate)</span></label>` : `<label class="check" style="margin-top:14px"><input type="checkbox" id="offtarget"${ch.keepOffTarget ? ' checked' : ''}> <span>Keep clips that can’t shrink quite that much, as long as they’re still smaller than the original and pass every check</span></label>`}
         ${ch.profile === 'quality' ? `<label class="field" style="margin-top:14px"><span>Quality</span><select class="input" id="quality">${Object.entries(QUALITY_WORD).map(([k, t]) => `<option value="${k}"${ch.quality === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>` : ''}
-        ${details('More details', `<label class="field"><span>How carefully to check each result</span><select class="input" id="verify"><option value="quick"${ch.verify === 'quick' ? ' selected' : ''}>Quick: streams, length, frames, size and driving data (recommended)</option><option value="full"${ch.verify === 'full' ? ' selected' : ''}>Thorough: also decodes every frame (slower)</option></select></label>
+        ${details('More details', `<label class="field"><span>How carefully to check each result</span><select class="input" id="verify"${ch.mode === 'replace' ? ' disabled' : ''}><option value="quick"${ch.mode !== 'replace' && ch.verify === 'quick' ? ' selected' : ''}>Quick: streams, length, frames, size and driving data (recommended)</option><option value="full"${ch.mode === 'replace' || ch.verify === 'full' ? ' selected' : ''}>Thorough: also decodes every frame (slower)</option></select>${ch.mode === 'replace' ? '<span class="muted small">Replacing originals always checks thoroughly.</span>' : ''}</label>
           ${ch.mode === 'separate' ? `<label class="field" style="margin-top:12px"><span>Where the copies go</span><div class="row" style="flex-wrap:nowrap"><input class="input mono" id="dest" value="${esc(ch.destination || defaultDestination(v()))}" style="flex:1;min-width:0"><button class="btn" type="button" id="browse">Browse</button></div></label>` : ''}
           <p class="muted small" style="margin-top:12px">Clips at once: ${parallelConfig().concurrency}${parallelConfig().lanes ? ` across ${plural(parallelConfig().lanes.length, 'device')}` : ''}. Change it on the Encoder page.</p>`, ch.mode === 'separate')}`;
     }
@@ -586,7 +586,7 @@ async function wizard(ctx) {
       <ul class="summary-list">
         <li>${icon('car')}<span>Convert <b>${esc(x.name)}</b>’s ${esc(ch.groups.map((g) => GROUP_WORD[g].toLowerCase()).join(', '))}${x.inventory ? ` (up to ${bytes(x.inventory.bytes)})` : ''}.</span></li>
         <li>${icon('sparkle')}<span>To <b>${CODEC_WORD[ch.codec]}</b>, ${esc(PROFILE_WORD[ch.profile].toLowerCase())}${ch.profile === 'quality' ? `, ${QUALITY_WORD[ch.quality].toLowerCase()}` : ''}.</span></li>
-        <li>${icon('shieldCheck')}<span>Every converted clip is checked (${ch.verify === 'full' ? 'thoroughly' : 'quickly'}) against its original, driving data included.</span></li>
+        <li>${icon('shieldCheck')}<span>Every converted clip is checked (${ch.verify === 'full' || ch.mode === 'replace' ? 'thoroughly' : 'quickly'}) against its original, driving data included.</span></li>
         <li>${icon(ch.mode === 'replace' ? 'restore' : 'folder')}<span>${ch.mode === 'replace' ? 'Then it takes the original’s place. Each original is backed up first and put back if anything goes wrong.' : `Copies go to <span class="mono">${esc(ch.destination || defaultDestination(x))}</span>; originals stay as they are.`}</span></li>
         <li>${icon('clock')}<span>It runs in the background. You can pause or stop it any time.</span></li>
       </ul>

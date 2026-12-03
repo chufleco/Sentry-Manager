@@ -553,6 +553,16 @@ pub struct Options {
     /// skipDiscovered(config, discovered): clips the host holds back; rechecked
     /// before each automatic item starts so queued work follows current rules.
     pub skip_discovered: Option<Arc<dyn Fn(&Value, &Value) -> bool + Send + Sync>>,
+    /// holdItem(config, item): the host holds this clip back now (a protected recording,
+    /// a clip still arriving). Checked for every job before a clip starts, and again just
+    /// before an original is replaced.
+    pub hold_item: Option<Arc<dyn Fn(&Value, &Value) -> bool + Send + Sync>>,
+    /// swapGate(item, f): runs the last hold check and the replace of that clip's original,
+    /// so a protection set meanwhile waits for it (and the check sees one set before)
+    pub swap_gate: Option<Arc<dyn Fn(&Value, &mut dyn FnMut()) + Send + Sync>>,
+    /// tooHot(): the CPU is too hot to start another clip (the host keeps its own
+    /// hysteresis); workers wait before their next clip until it says no
+    pub too_hot: Option<Arc<dyn Fn() -> Option<f64> + Send + Sync>>,
     /// for tests: called with each encode's arguments before it starts
     pub on_spawn: Option<Arc<dyn Fn(&[String]) + Send + Sync>>,
     /// convertedIndex.js: clips known to be converted (only the real service has one)
@@ -594,6 +604,9 @@ impl Options {
             discovery_batch_size: 200,
             discovery_flush_ms: 250,
             skip_discovered: None,
+            hold_item: None,
+            swap_gate: None,
+            too_hot: None,
             on_spawn: None,
             converted_index: None,
             header_check_timeout_ms: 20_000,
@@ -1559,6 +1572,8 @@ impl Service {
         {
             let mut s = rt.lock(); s.pause_requested = true; s.preview_pause = owner;
         }
+        // (a worker waiting for the CPU to cool parks now, not at its next temperature check)
+        rt.cv.notify_all();
         // Taking over an existing permission wait revokes its automatic resume.
         self.update(&rt, |s| s.manifest.get("permissionBlock").map(|block| {
             let patch = Patch::new().set("permissionBlock", Value::Null);

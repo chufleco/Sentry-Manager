@@ -692,18 +692,16 @@ function createFootageConverterController(options = {}) {
         return selected(elements.outputOptions, 'converterOutput', 'separate') === 'replace';
     }
 
-    // Quick is the default. Replacing originals never runs without checks.
+    // Quick is the default. Replacing originals always fully decodes the replacement first.
     function selectedVerifyMode() {
         const value = VERIFY_MODES.includes(elements.verifyMode?.value) ? elements.verifyMode.value : 'quick';
-        return value === 'off' && replacingSelected() ? 'quick' : value;
+        return replacingSelected() ? 'full' : value;
     }
 
     function updateVerifyOptions() {
         const replacing = replacingSelected();
-        const offOption = [...(elements.verifyMode?.options || [])].find((option) => option.value === 'off');
-        if (offOption) offOption.disabled = replacing;
-        const forced = replacing && elements.verifyMode?.value === 'off';
-        if (forced) elements.verifyMode.value = 'quick';
+        for (const option of elements.verifyMode?.options || []) option.disabled = replacing && option.value !== 'full';
+        if (replacing && elements.verifyMode) elements.verifyMode.value = 'full';
         setHidden(elements.verifyReplaceNote, !replacing);
     }
 
@@ -2177,7 +2175,8 @@ function createFootageConverterController(options = {}) {
         const includedGroups = elements.groupOptions
             .filter((entry) => entry.checked)
             .map((entry) => entry.dataset?.converterGroup)
-            .filter((group) => GROUPS.includes(group));
+            // (Other: clips in no Tesla clip folder, converted only when chosen)
+            .filter((group) => GROUPS.includes(group) || group === 'OtherClips');
         if (!sourceRoot) throw apiError('SOURCE_REQUIRED');
         if (includedGroups.length === 0) throw apiError('GROUP_REQUIRED');
         if (outputMode === 'separate' && !destinationRoot) throw apiError('DESTINATION_REQUIRED');

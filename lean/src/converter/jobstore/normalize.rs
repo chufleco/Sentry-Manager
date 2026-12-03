@@ -607,12 +607,14 @@ fn normalize_config(v: &Value) -> R<Value> {
     let confirmed = out["replacementConfirmed"].as_bool().unwrap();
     let included = get(m, "includedGroups");
     match included.as_array() {
-        Some(a) if !a.is_empty() && a.len() <= GROUPS.len() => {}
-        _ => return invalid("includedGroups: expected 1 to 3 groups"),
+        Some(a) if !a.is_empty() && a.len() <= GROUPS.len() + 1 => {}
+        _ => return invalid("includedGroups: expected 1 to 4 groups"),
     }
     let inc = group_list(included).map_err(|e| at("includedGroups", e))?;
     let mut seen = std::collections::HashSet::new();
-    if !inc.iter().all(|g| seen.insert(g.as_str().unwrap().to_string())) || inc.iter().any(|g| !GROUPS.contains(&g.as_str().unwrap())) {
+    // (Other: clips in no Tesla clip folder; a selection may name it, the order never does)
+    let known = |g: &str| GROUPS.contains(&g) || g == crate::converter::scanner::OTHER;
+    if !inc.iter().all(|g| seen.insert(g.as_str().unwrap().to_string())) || inc.iter().any(|g| !known(g.as_str().unwrap())) {
         return invalid("includedGroups: expected distinct known groups");
     }
     out.insert("includedGroups".into(), Value::Array(inc));

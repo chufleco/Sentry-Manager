@@ -153,7 +153,7 @@ export default {
       $('#enc-state').innerHTML = chip(stName.replace('_', ' '), STATE_TONE[stName] || '');
       bus.emit('converter-state', s?.state || null);
       const jv = jobVehicle();
-      $('#enc-sub').innerHTML = s ? `<span class="mono">${esc(s.id.slice(0, 8))}</span> · ${esc(jv?.name || s.config?.sourceRoot || '')} → ${esc(String(s.config?.codec || '').toUpperCase())} · ${esc(s.config?.outputMode === 'replace' ? 'replace originals' : `copies in ${s.config?.destinationRoot}`)} · verify ${esc(s.config?.verifyMode || 'full')}${s.config?.autoConvert ? ' · automatic' : ''} · started ${esc(isoish(s.createdAt))}` : 'No conversion yet. Set one up on the left.';
+      $('#enc-sub').innerHTML = s ? `<span class="mono">${esc(s.id.slice(0, 8))}</span> · ${esc(jv?.name || s.config?.sourceRoot || '')} → ${esc(String(s.config?.codec || '').toUpperCase())} · ${esc(s.config?.outputMode === 'replace' ? 'replace originals' : `copies in ${s.config?.destinationRoot}`)} · verify ${esc(s.config?.outputMode === 'replace' ? 'full' : s.config?.verifyMode || 'full')}${s.config?.autoConvert ? ' · automatic' : ''} · started ${esc(isoish(s.createdAt))}` : 'No conversion yet. Set one up on the left.';
       const recovery = recoveryText(s);
       if (recovery) {
         $('#enc-actions').innerHTML = `<p role="status">${esc(recovery)}</p>`;
@@ -369,7 +369,7 @@ export default {
           <div class="field">Output${seg('outputMode', [['replace', 'Replace originals'], ['separate', 'Separate folder']], form.outputMode, 'Output')}${replaceOk ? '' : '<span class="faint small">Replacing is not available on this share.</span>'}</div>
           <label class="field" data-out="separate"${form.outputMode === 'separate' ? '' : ' hidden'}>Destination folder<input class="input mono" name="dest" value="${esc(form.dest || defaultDest(veh))}" spellcheck="false"><span class="faint small">inside ${esc((ctx.outputRoots || []).join(', ') || 'the output folders')}</span></label>
           <label class="check" data-out="replace"${form.outputMode === 'replace' ? '' : ' hidden'}><input type="checkbox" name="confirmReplace"> Replace each original after it is verified (a backup is kept until the swap succeeds)</label>
-          <div class="field">Verify${seg('verifyMode', [['quick', 'Quick'], ['full', 'Full decode']], form.verifyMode, 'Verify')}<span class="faint small">Telemetry is always compared frame by frame; Full also decodes every frame.</span></div>
+          <div class="field">Verify${seg('verifyMode', [['quick', 'Quick'], ['full', 'Full decode']], form.outputMode === 'replace' ? 'full' : form.verifyMode, 'Verify')}<span class="faint small">Telemetry is always compared frame by frame; Full also decodes every frame. Replacing originals always uses Full.</span></div>
           <div class="field">Clip groups, in order
             <ol class="grouplist">${form.groupOrder.map((g, i) => `<li><label class="check"><input type="checkbox" name="g-${g}"${form.groups.includes(g) ? ' checked' : ''}> ${esc(g)}</label><span><button class="btn sm icon" type="button" data-gup="${g}" aria-label="Move ${g} up"${i ? '' : ' disabled'}>${icon('up')}</button><button class="btn sm icon" type="button" data-gdown="${g}" aria-label="Move ${g} down"${i < 2 ? '' : ' disabled'}>${icon('down')}</button></span></li>`).join('')}</ol></div>
           ${lanesMode ? `<div class="field">Conversions at once per device<div class="lanes-in">${laneFields(devices, 'next', laneNext)}</div></div>`
@@ -501,7 +501,7 @@ export default {
         includedGroups: form.groupOrder.filter((g) => form.groups.includes(g)),
         groupOrder: [...form.groupOrder],
         replacementConfirmed: form.outputMode === 'replace',
-        verifyMode: form.verifyMode
+        verifyMode: form.outputMode === 'replace' ? 'full' : form.verifyMode
       };
       if (devices.length > 1) {
         const lanes = devices.map((d) => ({ device: d.id, concurrency: Math.max(0, Math.min(64, laneNext(d))) })).filter((l) => l.concurrency > 0);

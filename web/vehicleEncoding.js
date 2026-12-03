@@ -19,6 +19,9 @@
   const VERIFY = [['quick', 'Quick', 'checks streams, length, frames and telemetry'], ['full', 'Full', 'also decodes every frame (slowest)'], ['off', 'Off', 'no checks (fastest)']];
   const GROUPS = [['RecentClips', 'Recent drives'], ['SavedClips', 'Saved clips'], ['SentryClips', 'Sentry events']];
   const DEFAULT_ORDER = ['SavedClips', 'SentryClips', 'RecentClips'];
+  // clips outside the three Tesla folders (imports, copies): only when chosen
+  const OTHER = 'OtherClips';
+  const OTHER_LABEL = 'Other folders';
   const INTERVALS = [[15, 'every 15 minutes'], [30, 'every 30 minutes'], [60, 'every hour'], [180, 'every 3 hours'], [360, 'every 6 hours'], [720, 'every 12 hours'], [1440, 'once a day']];
   const ERRORS = {
     REPLACEMENT_CONFIRMATION_REQUIRED: 'Tick the box to confirm that the originals may be replaced.',
@@ -67,8 +70,8 @@
     return short ? 'Separate' : `Separate folder: ${config.destinationRoot || '—'}`;
   }
   function verifyWords(config, { short = false } = {}) {
-    // replacing originals always uses at least Quick
-    const mode = config.outputMode === 'replace' && config.verifyMode === 'off' ? 'quick' : (config.verifyMode || 'full');
+    // replacing originals always uses Full
+    const mode = config.outputMode === 'replace' ? 'full' : (config.verifyMode || 'full');
     const v = VERIFY.find((x) => x[0] === mode) || VERIFY[1];
     return short ? v[1] : `${v[1]} — ${v[2]}`;
   }
@@ -76,6 +79,7 @@
     const included = new Set(config.includedGroups || []);
     const order = Array.isArray(config.groupOrder) && config.groupOrder.length === 3 ? config.groupOrder : DEFAULT_ORDER;
     const names = order.filter((g) => included.has(g)).map((g) => label(GROUPS, g));
+    if (included.has(OTHER)) names.push(OTHER_LABEL);
     return names.length ? names.join(' → ') : '—';
   }
   function deviceName(id, devices) {
@@ -304,11 +308,12 @@
             <label class="${k.check}" data-ve-show="replace"${c.outputMode === 'replace' ? '' : ' hidden'}><input type="checkbox" name="replacementConfirmed"${c.outputMode === 'replace' && c.replacementConfirmed === true ? ' checked' : ''}> I understand the originals are replaced (each is backed up until its converted copy passes the checks)</label>
           </fieldset>
           <fieldset><legend>Verify</legend><div class="ve-choices">${VERIFY.map(([id, t]) => radio('verifyMode', id, t, (c.verifyMode || 'quick') === id)).join('')}</div>
-            <p class="ve-hint">Replacing originals always uses at least Quick.</p></fieldset>
+            <p class="ve-hint">Replacing originals always uses Full.</p></fieldset>
           <fieldset><legend>Clip groups and order</legend>
             <ol class="ve-order">${order.map((g, i) => `<li data-ve-group="${g}"><label class="${k.check}"><input type="checkbox" name="group" value="${g}"${included.has(g) ? ' checked' : ''}> ${esc(label(GROUPS, g))}</label><span></span>
               <button type="button" class="${k.btn}" data-ve-up="${g}"${i === 0 ? ' disabled' : ''} aria-label="Earlier">↑</button><button type="button" class="${k.btn}" data-ve-down="${g}"${i === 2 ? ' disabled' : ''} aria-label="Later">↓</button></li>`).join('')}</ol>
-            <p class="ve-hint">Converted in this order.</p></fieldset>
+            <label class="${k.check}"><input type="checkbox" name="group" value="${OTHER}"${included.has(OTHER) ? ' checked' : ''}> ${OTHER_LABEL}</label>
+            <p class="ve-hint">Converted in this order. Other folders (imports, copies) come last, and only when ticked.</p></fieldset>
           <fieldset><legend>Devices</legend>
             ${lanes ? `<div data-ve-show="lanes"${sizeValue === 'smallest' ? ' hidden' : ''}><p>${esc(devicesWords(c, devices))}</p><p class="ve-hint">Which GPUs, CPU and nodes convert, and how many clips each converts at once, are set in the Encoder under Parallel conversions. Saving here keeps them.</p></div>` : ''}
             <div data-ve-show="count"${lanes && sizeValue !== 'smallest' ? ' hidden' : ''}><label class="${k.field} ve-field"><span>Clips at once</span><input class="${k.input}" type="number" name="concurrency" min="1" max="64" inputmode="numeric" value="${Number(c.concurrency) || 1}"></label><p class="ve-hint" data-ve-show="notsmallest"${sizeValue === 'smallest' ? ' hidden' : ''}>On this server’s default device. To use several GPUs or nodes, set them in the Encoder under Parallel conversions.</p></div>
@@ -354,7 +359,7 @@
     function configOf(c, folder) {
       const out = {
         sourceRoot: folder, destinationRoot: c.outputMode === 'replace' ? null : c.destinationRoot, codec: c.codec, profileId: c.profileId,
-        networkMode: c.networkMode || 'auto', outputMode: c.outputMode, includedGroups: GROUPS.map((g) => g[0]).filter((g) => c.includedGroups.includes(g)),
+        networkMode: c.networkMode || 'auto', outputMode: c.outputMode, includedGroups: [...GROUPS.map((g) => g[0]), OTHER].filter((g) => c.includedGroups.includes(g)),
         groupOrder: [...(c.groupOrder || DEFAULT_ORDER)], replacementConfirmed: c.outputMode === 'replace' && c.replacementConfirmed === true,
         verifyMode: c.verifyMode
       };
@@ -399,11 +404,8 @@
       const replace = fd.get('outputMode') === 'replace';
       show('replace', replace);
       show('separate', !replace);
-      const off = form.querySelector('input[name=verifyMode][value=off]');
-      if (off) {
-        off.disabled = replace;
-        if (replace && off.checked) form.querySelector('input[name=verifyMode][value=quick]').checked = true;
-      }
+      for (const x of form.querySelectorAll('input[name=verifyMode]')) x.disabled = replace && x.value !== 'full';
+      if (replace) form.querySelector('input[name=verifyMode][value=full]').checked = true;
       show('automatic', fd.get('automatic') === 'on');
       show('hours', fd.get('window') === 'hours');
     }
