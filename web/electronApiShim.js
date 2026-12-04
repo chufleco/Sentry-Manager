@@ -212,13 +212,16 @@
     deleteFolder: (folderPath) => post('/api/studio/trashFolder', { path: folderPath }).catch((err) => ({ success: false, error: err.message })),
     deleteFolderWithReload: async (folderPath, baseFolderPath) => {
       const result = await post('/api/studio/trashFolder', { path: folderPath }).catch((err) => ({ success: false, error: err.message }));
+      // A failed move keeps the page as it is, so the caller can say why.
+      if (!result?.success) return result || { success: false };
       try {
         sessionStorage.setItem('sm-pending-delete', JSON.stringify({ ...result, folderPath, baseFolderPath }));
       } catch {
         // ignore
       }
       location.reload();
-      return result;
+      // (it is in the bin already: the caller must not ask for it a second time)
+      return { ...result, reloading: true };
     },
     checkPendingDelete: async () => {
       try {

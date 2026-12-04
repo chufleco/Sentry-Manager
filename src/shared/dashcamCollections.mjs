@@ -141,6 +141,10 @@ function fillRecentHoles(recent, dayData) {
     if (ms - lastFilled <= GAP_FILL_DUP_MS) continue;
     // in the day these minutes are footage like the rest, not an event the
     // Viewer jumps to, marks or pins on the map: a copy without the event
+    // (eventId above all: ingestSentryEventJson in script.js finds the open
+    // day's groups by tag and eventId and would pin, mark and seek it to the
+    // event); the tag stays, the folder the file is really in (Saved or Sentry
+    // in the Export list), and so does the id, which nothing looks up in a day
     const fill = { ...picked.get(ms) };
     for (const key of ['eventId', 'eventMeta', 'eventJsonFile', 'eventPngFile', 'eventMp4File']) {
       delete fill[key];

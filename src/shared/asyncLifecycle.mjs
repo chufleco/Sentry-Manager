@@ -229,6 +229,54 @@ export function createInFlightDeduper() {
   };
 }
 
+// `promise` settled, failed or not, or `ms` gone by, whichever comes first
+function settledWithin(promise, ms) {
+  const settled = promise.then(() => {}, () => {});
+  if (!(ms < Infinity)) return settled;
+  let timer;
+  const timeUp = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  return Promise.race([settled, timeUp]).finally(() => clearTimeout(timer));
+}
+
+// One task at a time. A task shares the last task asked for when that one has
+// the same key, whether it is under way or still waiting for its turn (with
+// `fresh`, only while it is still waiting: one under way may have missed a
+// change made since). Any other task waits for the last one asked for to
+// settle, failed or not, before it starts, but no longer than `maxWait` ms: a
+// task that never settles must not hold up the ones after it for good, so a
+// task that can outlast the wait has to cope with the next one starting beside it.
+export function createExclusiveRunner({ maxWait = Infinity } = {}) {
+  let last = null; // the last task asked for: { key, started, promise }
+  const keys = new Set();
+  return {
+    run(key, task, { fresh = false } = {}) {
+      if (last && last.key === key && !(fresh && last.started)) return last.promise;
+      const before = last;
+      const entry = { key, started: false, promise: null };
+      entry.promise = (before ? settledWithin(before.promise, maxWait) : Promise.resolve())
+        .then(() => {
+          entry.started = true;
+          return task({ waited: !!before });
+        })
+        .finally(() => {
+          if (last === entry) last = null;
+        });
+      last = entry;
+      keys.add(key);
+      return entry.promise;
+    },
+    // a task with this key was asked for at some point
+    asked(key) {
+      return keys.has(key);
+    },
+    get busy() {
+      return last !== null;
+    }
+  };
+}
+
 export function detachMediaElement(video) {
   if (!video) return;
   try {

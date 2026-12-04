@@ -44,7 +44,7 @@ import {
 import { initMultiCamFocus, clearMultiFocus, toggleMultiFocus, scheduleResync, syncMultiVideos } from './scripts/ui/multiCamFocus.js';
 import {
     initClipBrowser, renderClipList, highlightSelectedClip,
-    buildDisplayItems, clearThumbnailCache, parseTimestampKeyToEpochMs, collectionUsesFolder
+    buildDisplayItems, clearThumbnailCache, parseTimestampKeyToEpochMs
 } from './scripts/core/clipBrowser.js';
 import { matchClipsTodrives } from './scripts/core/driveGrouper.js';
 import { initDriveBrowser, renderDriveList, setDriveTagFilter } from './scripts/core/driveBrowser.js';
@@ -64,6 +64,7 @@ import {
     createAbortError,
     createAsyncLimiter,
     createBoundedLru,
+    createExclusiveRunner,
     detachMediaElement,
     isAbortError
 } from '../shared/asyncLifecycle.mjs';
@@ -1243,6 +1244,15 @@ let useMetric = sharedUnits ? sharedUnits.metric() : false; // Will be loaded fr
             console.log('[DELETE] Reloading folder after deletion:', basePath);
             baseFolderPath = basePath;
             setTimeout(() => {
+                // The startup auto-load reads the default folder after the reload as
+                // well: when that is this folder, its read already finds the clip gone
+                // (a second one would only bring the folder's toasts up twice)
+                if (folderReads.asked(folderReadKey(basePath))) {
+                    console.log('[DELETE] Folder read by the startup load already:', basePath);
+                    return;
+                }
+                // (the startup load, reading another folder, set baseFolderPath to it meanwhile)
+                baseFolderPath = basePath;
                 traverseDirectoryElectron(basePath).catch(err => {
                     console.error('[DELETE] Failed to reload folder:', err);
                 });
@@ -1416,9 +1426,8 @@ initDraggablePanels([dashboardVis, mapVis]);
 function handleClipDeleted(collectionId, folderPath, unloadOnly = false) {
     console.log('[DELETE] Clip deleted:', collectionId, folderPath, unloadOnly ? '(unload only)' : '');
     
-    // Clear current selection if it was the deleted clip, or plays some of it
-    // (a day's RecentClips timeline with minutes from the deleted event)
-    if (state.collection?.active?.id === collectionId || collectionUsesFolder(state.collection?.active, folderPath)) {
+    // Clear current selection if it was the deleted clip
+    if (state.collection?.active?.id === collectionId) {
         state.collection.active = null;
         pauseNative();
         resetDashboardAndMap();
@@ -1481,9 +1490,10 @@ function handleClipDeleted(collectionId, folderPath, unloadOnly = false) {
     // If unloadOnly, don't refresh - we're just releasing file handles before delete
     if (unloadOnly) return;
     
-    // Re-scan the folder to refresh the library
+    // Re-scan the folder to refresh the library (fresh: a read of it already
+    // under way may have listed the deleted clip, so read it again after that)
     if (baseFolderPath && window.electronAPI?.readDir) {
-        traverseDirectoryElectron(baseFolderPath).then(() => {
+        traverseDirectoryElectron(baseFolderPath, { fresh: true }).then(() => {
             // Re-render the clip list with updated data
             renderClipList();
         }).catch(err => {
@@ -1876,7 +1886,8 @@ async function loadDefaultFolderOnStartup() {
             showLoading('Loading default folder...', 'Looking for dashcam clips');
             await traverseDirectoryElectron(savedFolder);
         } catch (err) {
-            hideLoading();
+            // (another folder read under way, one that waited for this one, keeps its overlay up)
+            if (!folderReads.busy) hideLoading();
             console.error('Failed to load default folder:', err);
             // Don't show error - folder might have been moved/deleted
         }
@@ -2181,7 +2192,8 @@ async function openFolderPicker() {
             await traverseDirectoryElectron(folderPath);
             return;
         } catch (err) {
-            hideLoading();
+            // (another folder read under way keeps its overlay up)
+            if (!folderReads.busy) hideLoading();
             console.error('Folder picker error:', err);
             notify(t('ui.notifications.failedToOpenFolder', { error: err.message }), { type: 'error' });
             return;
@@ -2228,10 +2240,10 @@ const browserSourceAdapter = {
     }
 };
 
-function applyGmcSourceManifest(manifest, mode) {
-    folderStructure.profileId = manifest.profileId;
-    folderStructure.sourceKind = manifest.sourceKind;
-    folderStructure.isCustomStructure = true;
+function applyGmcSourceManifest(manifest, mode, structure = folderStructure) {
+    structure.profileId = manifest.profileId;
+    structure.sourceKind = manifest.sourceKind;
+    structure.isCustomStructure = true;
 
     for (const [date, sourceDate] of manifest.dates) {
         const node = sourceDate.node;
@@ -2245,8 +2257,8 @@ function applyGmcSourceManifest(manifest, mode) {
             ? { path: node.path, isLoose: true, isGmcSource: true }
             : node;
 
-        folderStructure.dates.add(date);
-        folderStructure.dateHandles.set(date, {
+        structure.dates.add(date);
+        structure.dateHandles.set(date, {
             recent: null,
             sentry: new Map(),
             saved: new Map(),
@@ -2285,8 +2297,39 @@ function reportIgnoredDashcamFiles(built) {
     );
 }
 
+// One folder read at a time. A read swaps in a new global folderStructure that
+// its scans then fill in across awaits, so two reads at once wrote into each
+// other's (after a delete that reloads the page, the startup auto-load and the
+// re-read for the delete read the folder a few ms apart, and the day could come
+// back without its RecentClips). A read of the folder asked for last shares that
+// read; any other read waits for it to finish, but not for more than 10 s: a
+// listing that never answers (a stalled network share) must not keep another
+// folder from loading. A read fills in its own structure and leaves off once a
+// newer one has swapped in its own, so one that outlasts the wait cannot write
+// into the newer one's.
+const folderReads = createExclusiveRunner({ maxWait: 10000 });
+
+// The same folder however it was written (back or forward slashes, a slash at the end)
+function folderReadKey(dirPath) {
+    return String(dirPath || '').replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+}
+
+// fresh: the folder changed since (a delete), so a read of it already under way
+// may have missed that: read it again once that one is done instead of sharing it
+function traverseDirectoryElectron(dirPath, { fresh = false } = {}) {
+    return folderReads.run(folderReadKey(dirPath), ({ waited }) => {
+        // the read before this one took down the overlay its caller put up
+        if (waited) showLoading();
+        return readFolderElectron(dirPath);
+    }, { fresh }).finally(() => {
+        // a caller that shared a read, or waited for one, may have put the overlay
+        // back up after the read took it down: once nothing is reading, take it down
+        if (!folderReads.busy) hideLoading();
+    });
+}
+
 // Traverse directory using Electron's fs APIs (provides actual file paths)
-async function traverseDirectoryElectron(dirPath) {
+async function readFolderElectron(dirPath) {
     // Normalize path separators and extract folder name
     const normalizedPath = dirPath.replace(/\\/g, '/');
     const folderName = normalizedPath.split('/').filter(Boolean).pop() || normalizedPath;
@@ -2294,7 +2337,9 @@ async function traverseDirectoryElectron(dirPath) {
     
     // Create a pseudo directory handle structure for compatibility
     rootDirHandle = { name: folderName, kind: 'directory' };
-    folderStructure = {
+    // This read's own structure: its scans fill in this one, not whatever the
+    // global is by the time a listing comes back (see folderReads)
+    const structure = {
         root: rootDirHandle,
         recentClips: null,
         sentryClips: null,
@@ -2304,6 +2349,7 @@ async function traverseDirectoryElectron(dirPath) {
         profileId: 'tesla',
         sourceKind: 'tesla'
     };
+    folderStructure = structure;
     
     // Check if the selected folder itself is a clip folder
     const isClipFolder = ['recentclips', 'sentryclips', 'savedclips'].includes(folderNameLower);
@@ -2312,6 +2358,8 @@ async function traverseDirectoryElectron(dirPath) {
         const rootNode = { name: folderName, path: dirPath, kind: 'directory' };
         const rootEntries = await electronSourceAdapter.list(rootNode);
         const gmcManifest = await discoverGmcSource(rootNode, electronSourceAdapter);
+        // a newer read took over meanwhile: the folder shown is that one's
+        if (folderStructure !== structure) return;
 
         if (gmcManifest?.mixedProfiles || (gmcManifest && hasTeslaRootEntries(rootEntries))) {
             notifyMixedDashcamSource();
@@ -2320,19 +2368,19 @@ async function traverseDirectoryElectron(dirPath) {
         }
 
         if (gmcManifest) {
-            applyGmcSourceManifest(gmcManifest, 'electron');
+            applyGmcSourceManifest(gmcManifest, 'electron', structure);
         } else if (isClipFolder) {
             // User selected a clip folder directly (e.g., SentryClips)
             const pseudoEntry = { name: folderName, path: dirPath, isDirectory: true };
             if (folderNameLower === 'recentclips') {
-                folderStructure.recentClips = pseudoEntry;
-                await scanRecentClipsElectron(dirPath);
+                structure.recentClips = pseudoEntry;
+                await scanRecentClipsElectron(dirPath, structure);
             } else if (folderNameLower === 'sentryclips') {
-                folderStructure.sentryClips = pseudoEntry;
-                await scanEventFolderElectron(dirPath, 'sentry');
+                structure.sentryClips = pseudoEntry;
+                await scanEventFolderElectron(dirPath, 'sentry', structure);
             } else if (folderNameLower === 'savedclips') {
-                folderStructure.savedClips = pseudoEntry;
-                await scanEventFolderElectron(dirPath, 'saved');
+                structure.savedClips = pseudoEntry;
+                await scanEventFolderElectron(dirPath, 'saved', structure);
             }
         } else {
             // User selected a parent folder (e.g., TeslaCam, teslausb, or any custom name)
@@ -2345,29 +2393,32 @@ async function traverseDirectoryElectron(dirPath) {
                 const name = entry.name.toLowerCase();
                 
                 if (name === 'recentclips') {
-                    folderStructure.recentClips = entry;
-                    await scanRecentClipsElectron(entry.path);
+                    structure.recentClips = entry;
+                    await scanRecentClipsElectron(entry.path, structure);
                     foundClipFolders = true;
                 } else if (name === 'sentryclips') {
-                    folderStructure.sentryClips = entry;
-                    await scanEventFolderElectron(entry.path, 'sentry');
+                    structure.sentryClips = entry;
+                    await scanEventFolderElectron(entry.path, 'sentry', structure);
                     foundClipFolders = true;
                 } else if (name === 'savedclips') {
-                    folderStructure.savedClips = entry;
-                    await scanEventFolderElectron(entry.path, 'saved');
+                    structure.savedClips = entry;
+                    await scanEventFolderElectron(entry.path, 'saved', structure);
                     foundClipFolders = true;
                 }
             }
             
             // If no Tesla folder structure found, check for loose video clips directly in the folder
             if (!foundClipFolders) {
-                await scanLooseClipsElectron(dirPath);
+                await scanLooseClipsElectron(dirPath, structure);
             }
         }
     } catch (err) {
         console.error('Error scanning folder:', err);
     }
     
+    // a newer read took over while this one was listing: leave the folder to it
+    if (folderStructure !== structure) return;
+
     hideLoading();
     
     if (!folderStructure.dates.size) {
@@ -2405,13 +2456,14 @@ async function traverseDirectoryElectron(dirPath) {
         dayFilter.value = sortedDates[0];
         updateDayFilterMarker();
         await loadDateContentElectron(sortedDates[0]);
+        if (folderStructure !== structure) return;
     }
     
     notify(t('ui.notifications.foundDatesWithClips', { count: sortedDates.length }), { type: 'success' });
 }
 
-// Scan RecentClips using Electron fs
-async function scanRecentClipsElectron(dirPath) {
+// Scan RecentClips using Electron fs (into the structure of the read it is part of)
+async function scanRecentClipsElectron(dirPath, structure) {
     try {
         const entries = await window.electronAPI.readDir(dirPath);
         
@@ -2420,11 +2472,11 @@ async function scanRecentClipsElectron(dirPath) {
                 // Date subfolder
                 const date = entry.name;
                 if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-                    folderStructure.dates.add(date);
-                    if (!folderStructure.dateHandles.has(date)) {
-                        folderStructure.dateHandles.set(date, { recent: entry, sentry: new Map(), saved: new Map() });
+                    structure.dates.add(date);
+                    if (!structure.dateHandles.has(date)) {
+                        structure.dateHandles.set(date, { recent: entry, sentry: new Map(), saved: new Map() });
                     } else {
-                        folderStructure.dateHandles.get(date).recent = entry;
+                        structure.dateHandles.get(date).recent = entry;
                     }
                 }
             } else if (entry.isFile && entry.name.endsWith('.mp4')) {
@@ -2432,9 +2484,13 @@ async function scanRecentClipsElectron(dirPath) {
                 const match = entry.name.match(/^(\d{4}-\d{2}-\d{2})_/);
                 if (match) {
                     const date = match[1];
-                    folderStructure.dates.add(date);
-                    if (!folderStructure.dateHandles.has(date)) {
-                        folderStructure.dateHandles.set(date, { recent: { path: dirPath, isFlat: true }, sentry: new Map(), saved: new Map() });
+                    structure.dates.add(date);
+                    if (!structure.dateHandles.has(date)) {
+                        structure.dateHandles.set(date, { recent: { path: dirPath, isFlat: true }, sentry: new Map(), saved: new Map() });
+                    } else if (!structure.dateHandles.get(date).recent) {
+                        // the date came from SavedClips or SentryClips, listed first
+                        // (a date subfolder's entry is kept)
+                        structure.dateHandles.get(date).recent = { path: dirPath, isFlat: true };
                     }
                 }
             }
@@ -2444,8 +2500,8 @@ async function scanRecentClipsElectron(dirPath) {
     }
 }
 
-// Scan Sentry/Saved clips using Electron fs
-async function scanEventFolderElectron(dirPath, clipType) {
+// Scan Sentry/Saved clips using Electron fs (into the structure of the read it is part of)
+async function scanEventFolderElectron(dirPath, clipType, structure) {
     try {
         const entries = await window.electronAPI.readDir(dirPath);
         
@@ -2456,13 +2512,13 @@ async function scanEventFolderElectron(dirPath, clipType) {
             const match = entry.name.match(/^(\d{4}-\d{2}-\d{2})_/);
             if (match) {
                 const date = match[1];
-                folderStructure.dates.add(date);
+                structure.dates.add(date);
                 
-                if (!folderStructure.dateHandles.has(date)) {
-                    folderStructure.dateHandles.set(date, { recent: null, sentry: new Map(), saved: new Map() });
+                if (!structure.dateHandles.has(date)) {
+                    structure.dateHandles.set(date, { recent: null, sentry: new Map(), saved: new Map() });
                 }
                 
-                const dateData = folderStructure.dateHandles.get(date);
+                const dateData = structure.dateHandles.get(date);
                 if (clipType === 'sentry') {
                     dateData.sentry.set(entry.name, entry);
                 } else {
@@ -2484,11 +2540,11 @@ function extractDateFromFilename(filename) {
     return 'Unknown';
 }
 
-// Register a loose date entry in folderStructure
-function registerLooseDate(date, dirPath, subfolders = null) {
-    folderStructure.dates.add(date);
-    if (!folderStructure.dateHandles.has(date)) {
-        folderStructure.dateHandles.set(date, { 
+// Register a loose date entry in the folder structure of the read
+function registerLooseDate(date, dirPath, subfolders, structure) {
+    structure.dates.add(date);
+    if (!structure.dateHandles.has(date)) {
+        structure.dateHandles.set(date, { 
             recent: null, 
             sentry: new Map(), 
             saved: new Map(),
@@ -2496,7 +2552,7 @@ function registerLooseDate(date, dirPath, subfolders = null) {
             isCustomStructure: true
         });
     } else {
-        const dateData = folderStructure.dateHandles.get(date);
+        const dateData = structure.dateHandles.get(date);
         dateData.isCustomStructure = true;
         if (!dateData.loose) {
             dateData.loose = { path: dirPath, isLoose: true, subfolders: subfolders || [] };
@@ -2510,7 +2566,8 @@ function registerLooseDate(date, dirPath, subfolders = null) {
 
 // Scan for loose video clips in a folder (no Tesla folder structure)
 // Also recurses into subfolders (1 level) to find event-style folders with Tesla-named clips
-async function scanLooseClipsElectron(dirPath) {
+// (into the structure of the read it is part of)
+async function scanLooseClipsElectron(dirPath, structure) {
     try {
         const entries = await window.electronAPI.readDir(dirPath);
         let foundTeslaFiles = false;
@@ -2522,7 +2579,7 @@ async function scanLooseClipsElectron(dirPath) {
                 // Check for video files
                 if (nameLower.endsWith('.mp4') || nameLower.endsWith('.avi') || nameLower.endsWith('.mov') || nameLower.endsWith('.mkv')) {
                     const date = extractDateFromFilename(entry.name);
-                    registerLooseDate(date, dirPath);
+                    registerLooseDate(date, dirPath, null, structure);
                     if (date !== 'Unknown') foundTeslaFiles = true;
                 }
             } else if (entry.isDirectory) {
@@ -2538,7 +2595,7 @@ async function scanLooseClipsElectron(dirPath) {
                             const date = extractDateFromFilename(subEntry.name);
                             if (date !== 'Unknown') {
                                 subfolderPaths.push(entry.path);
-                                registerLooseDate(date, dirPath, [entry.path]);
+                                registerLooseDate(date, dirPath, [entry.path], structure);
                                 hasClipsInSub = true;
                                 foundTeslaFiles = true;
                             }
@@ -2552,7 +2609,7 @@ async function scanLooseClipsElectron(dirPath) {
         
         // Mark as custom structure if we found Tesla-named files
         if (foundTeslaFiles) {
-            folderStructure.isCustomStructure = true;
+            structure.isCustomStructure = true;
         }
     } catch (err) {
         console.warn('Error scanning loose clips:', err);
@@ -2684,7 +2741,11 @@ async function loadDateContentElectron(date) {
 
     showLoading('Loading clips...', `Loading ${date}...`);
 
+    // a folder read that starts meanwhile swaps in its own structure: the day
+    // shown is then that read's to load
+    const structure = folderStructure;
     const files = await gatherFilesForDateElectron(date);
+    if (folderStructure !== structure) return;
 
     hideLoading();
 
@@ -2695,6 +2756,7 @@ async function loadDateContentElectron(date) {
 
     // Build index with path information
     const built = await buildTeslaCamIndex(files, folderStructure?.root?.name);
+    if (folderStructure !== structure) return;
     if (!mergeIntoLibrary(built, date)) return;
     reportIgnoredDashcamFiles(built);
 

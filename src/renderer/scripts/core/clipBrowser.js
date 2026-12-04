@@ -9,8 +9,6 @@ import { t } from '../lib/i18n.js';
 import { notify } from '../ui/notifications.js';
 import { collectionUsesFolder } from '../../../shared/dashcamCollections.mjs';
 
-export { collectionUsesFolder };
-
 // Dependencies injected at init
 let getState = null;
 let getLibrary = null;
