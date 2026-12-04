@@ -184,6 +184,14 @@ export function attachTimelineTip(bar, at, { width = TIP_WIDTH, thumb = null } =
   };
 }
 
+// where one value of a video's object-position puts the frame's edge in its
+// box: `room` is the box less the frame (centred for any other value)
+function placed(v, room) {
+  const m = /^(-?[\d.]+)(%|px)$/.exec(v);
+  if (!m) return room / 2;
+  return m[2] === '%' ? (room * Number(m[1])) / 100 : Number(m[1]);
+}
+
 export function createScrubber() {
   const layers = new WeakMap(); // video -> preview element
   const seeks = new WeakMap(); // video -> { want, sent }
@@ -244,7 +252,10 @@ export function createScrubber() {
   }
 
   // the frame of second t, fitted to the video as the video itself is
-  // (object-fit), over exactly the video's box, mirrored if the video is
+  // (object-fit, object-position), over the video's box, mirrored or zoomed
+  // if the video is. Only the frame is drawn: where the video shows black
+  // bands (a frame of another shape than the box), the layer is cut away, or
+  // the grid's frames before and after would show there.
   function draw(video, path, t) {
     const g = grid(path);
     const el = layerFor(video);
@@ -280,26 +291,48 @@ export function createScrubber() {
     const H = video.offsetHeight;
     if (!W || !H) { hideOne(video, true); return; }
     const cs = getComputedStyle(video);
-    const cw = g.img.naturalWidth / COLS;
-    const ch = g.img.naturalHeight / ROWS;
+    // the frame's shape: the video's own once it is known, else a grid
+    // frame's (those are rounded to even pixels, so a little off at times)
+    const known = video.videoWidth > 0 && video.videoHeight > 0;
+    const cw = known ? video.videoWidth : g.img.naturalWidth / COLS;
+    const ch = known ? video.videoHeight : g.img.naturalHeight / ROWS;
     let fw = W;
     let fh = H;
     if (cs.objectFit !== 'fill') {
-      const s = cs.objectFit === 'cover' ? Math.max(W / cw, H / ch) : Math.min(W / cw, H / ch);
+      let s = cs.objectFit === 'cover' ? Math.max(W / cw, H / ch) : Math.min(W / cw, H / ch);
+      // none: the video's own size; scale-down: that, if it is smaller (both
+      // as contain while the video's size is not known yet)
+      if (known && cs.objectFit === 'none') s = 1;
+      else if (known && cs.objectFit === 'scale-down') s = Math.min(s, 1);
       fw = cw * s;
       fh = ch * s;
     }
+    // the frame's top left corner in the box (centred unless the video
+    // places it otherwise)
+    const place = String(cs.objectPosition || '').split(' ');
+    const fx = place.length === 2 ? placed(place[0], W - fw) : (W - fw) / 2;
+    const fy = place.length === 2 ? placed(place[1], H - fh) : (H - fh) / 2;
     const i = Math.max(0, Math.min(COLS * ROWS - 1, Math.floor(t)));
-    const ox = (W - fw) / 2 - (i % COLS) * fw;
-    const oy = (H - fh) / 2 - Math.floor(i / COLS) * fh;
+    const ox = fx - (i % COLS) * fw;
+    const oy = fy - Math.floor(i / COLS) * fh;
+    // the bands beside the frame, cut away (top, right, bottom, left); none
+    // when the frame fills the box (cover, fill)
+    const cut = [fy, W - fx - fw, H - fy - fh, fx].map((v) => (v > 0.01 ? v : 0));
     // at the video's own stacking level, so just over it (the layer comes
     // after it) and under what the page puts over it: the Viewer lifts the
     // front tile's video (that tile holds the compact dashboard)
     const z = /^-?\d+$/.test(cs.zIndex) ? cs.zIndex : '0';
+    // moved as the video is: its transform, and a zoom given apart from it
+    // (scale, translate: web/viewerExtras.js), about the same origin. The
+    // cut is made first, so it zooms with the frame.
+    const moved = (v) => (v && v !== 'none' ? v : '');
     Object.assign(el.style, {
       left: `${video.offsetLeft}px`, top: `${video.offsetTop}px`, width: `${W}px`, height: `${H}px`,
       backgroundImage: `url("${g.img.src}")`, backgroundSize: `${fw * COLS}px ${fh * ROWS}px`,
-      backgroundPosition: `${ox}px ${oy}px`, transform: cs.transform === 'none' ? '' : cs.transform,
+      backgroundPosition: `${ox}px ${oy}px`, transform: moved(cs.transform),
+      scale: moved(cs.scale), translate: moved(cs.translate), rotate: moved(cs.rotate),
+      transformOrigin: cs.transformOrigin || '',
+      clipPath: cut.some((v) => v > 0) ? `inset(${cut.map((v) => `${v}px`).join(' ')})` : '',
       borderRadius: cs.borderRadius, zIndex: z, display: 'block'
     });
     shown.add(video);

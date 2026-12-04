@@ -3593,7 +3593,7 @@ function selectDayCollection(dayKey) {
         const segIdx = nativeVideo.currentSegmentIdx >= 0 ? nativeVideo.currentSegmentIdx : 0;
         const cumStart = nativeVideo.cumulativeStarts[segIdx] || 0;
         const currentSec = cumStart + (vid?.currentTime || 0);
-        if (!state.ui.isScrubbing) updateTimeDisplayNew(Math.floor(currentSec), Math.floor(totalSec));
+        if (!dayDragHeld()) updateTimeDisplayNew(Math.floor(currentSec), Math.floor(totalSec));
 
         // Timeline length just changed — re-lock export markers to their frames.
         // They're anchored to wall-clock (not %), so they survive this rebuild.
@@ -3836,9 +3836,22 @@ function maybeAutoplayAfterSeek() {
     setTimeout(() => play(), 0);
 }
 
-// Preview while dragging/scrubbing
+// Preview while dragging/scrubbing. While the slider is dragged, only the
+// drag's own pointer moves it: Chrome's slider also follows a second finger,
+// a key, or a cancelled drag's pointer still held, and what they do is undone
+// (the drag goes on where it was). The rest of a gesture whose drag was
+// refused or cancelled is ignored also once no drag is in progress
+// (ignoredPointers; the knob then stays where it was left until playback or
+// the next seek moves it).
 progressBar.addEventListener('input', () => {
+    const live = dayDrag && !dayDrag.cancelled ? dayDrag : null;
+    const holder = live ? live.pointerId : (scrubCancelled ? null : scrubPointerId);
+    if (ignoredPointers.has(inputPointer) || (holder != null && inputPointer !== holder)) {
+        if (holder != null) progressBar.value = live ? live.value : scrubValue;
+        return;
+    }
     previewAtSliderValue();
+    if (holder != null && !live) scrubValue = progressBar.value;
 });
 
 // Sentry Six Manager: jump to a second of one clip of the day shown (Find
@@ -3876,13 +3889,48 @@ let scrubber = null;
 let scrubGen = 0; // each drag of the day's timeline, its release, or leaving the day
 // The drag of a day's (or event's) timeline in progress: the pointer that
 // started it, the collection it is on, the last place it was dragged to (%),
-// whether it has moved, and whether another day or clip cancelled it (then the
-// rest of its gesture is ignored until that pointer is let go).
+// whether it has moved, whether another day or clip cancelled it (then the
+// rest of its gesture is ignored until that pointer is let go), and whether
+// its pointer has been let go (only then does a change event commit it).
 let dayDrag = null;
-// any other drag of the slider: the pointer that started it, and whether
-// another day or clip cancelled it (the rest of its gesture is then ignored)
+// such a drag is in progress and has moved: the time and the dashboard clock
+// then show the place under the knob (scrubPreview), not the cameras' time.
+// (Before it moves, the cameras play on and their time is shown; any other
+// drag of the slider seeks as it goes, so it shows the cameras' time too.)
+function dayDragHeld() {
+    return !!dayDrag && dayDrag.moved && !dayDrag.cancelled;
+}
+// any other drag of the slider: the pointer that started it, whether another
+// day or clip cancelled it (the rest of its gesture is then ignored), and the
+// last place it was dragged to (the slider's value)
 let scrubPointerId = null;
 let scrubCancelled = false;
+let scrubValue = '0';
+// the pointer the slider's input and change events come from: Chrome sends
+// them while it handles that pointer's press, move or let-go (null: a key,
+// or a script)
+let inputPointer = null;
+// pointers whose gesture on the slider is not a drag of its own: one pressed
+// while another pointer dragged, and a cancelled drag's pointer that a newer
+// drag took the place of. The rest of their gesture is ignored until they are
+// let go (or press again).
+const ignoredPointers = new Set();
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+    window.addEventListener(type, (e) => {
+        // (a finger stays with what it was put down on, and the slider follows
+        // only fingers put down on it. Chrome sends the pointer events of all
+        // the fingers that moved before the slider handles its own: another
+        // finger's would pass for the one dragging it)
+        if (e.pointerType === 'touch' && e.target !== progressBar) return;
+        inputPointer = e.pointerId;
+        const letGo = type === 'pointerup' || type === 'pointercancel';
+        // (after the change event its let-go sends, if any)
+        setTimeout(() => {
+            if (inputPointer === e.pointerId) inputPointer = null;
+            if (letGo) ignoredPointers.delete(e.pointerId);
+        }, 0);
+    }, true);
+}
 import('/web/scrub.js').then((m) => {
     scrubber = m.createScrubber();
     // the frame and time under the pointer, above the slider (hover with a
@@ -3922,7 +3970,10 @@ function scrubPreview(targetSec, totalSec) {
     const plan = getSegmentPlan(segIdx);
     if (plan) scrubber.show(scrubPairs(plan), localSec);
     if (segIdx === nativeVideo.currentSegmentIdx) scrubber.seek(scrubVideos().filter(v => v.src), localSec);
+    // the time and the dashboard clock show the place under the knob (the
+    // cameras' own time is not shown until the drag is let go)
     updateTimeDisplayNew(Math.floor(targetSec), Math.floor(totalSec));
+    updateRecordingTime({ collection: state.collection.active, segIdx, videoCurrentTime: localSec });
     return { segIdx, localSec };
 }
 // previews give way once the final seek (and any segment load) is done, or
@@ -4013,10 +4064,17 @@ function cancelDayScrub() {
 // Commit when the user releases the slider (click or drag end)
 progressBar.addEventListener('change', () => {
     if (scrubCancelled) return;
-    // a drag of the day's timeline: committed with its last place, or (when
-    // cancelled) ignored
+    // the let-go of a gesture that is not a drag of its own (ignoredPointers),
+    // and a key's or another pointer's change while any other drag is in
+    // progress (that drag's own comes once its pointer is let go)
+    if (ignoredPointers.has(inputPointer)) return;
+    if (scrubPointerId != null && inputPointer !== scrubPointerId) return;
+    // a drag of the day's timeline: committed with its last place once its
+    // pointer is let go, or (when cancelled) ignored. A key or another finger
+    // sends a change too, and does not end it; a drag whose change came
+    // before its let-go is committed at the let-go (endDayDrag).
     if (dayDrag) {
-        if (!dayDrag.cancelled) commitDayDrag();
+        if (!dayDrag.cancelled && dayDrag.up) commitDayDrag();
         return;
     }
     state.ui.isScrubbing = false;
@@ -4057,15 +4115,23 @@ progressBar.addEventListener('pointerdown', (e) => {
     const busy = (dayDrag && !dayDrag.cancelled) ? dayDrag.pointerId : (scrubCancelled ? null : scrubPointerId);
     if (busy != null && busy !== e.pointerId) {
         e.preventDefault();
+        // (that keeps a mouse off the slider, not a finger: Chrome's slider
+        // still follows it, so the rest of its gesture is ignored)
+        ignoredPointers.add(e.pointerId);
         return;
     }
+    ignoredPointers.delete(e.pointerId); // (pressing again: its last gesture is over)
     // the same pointer pressing again before its last drag ended (its let-go
     // lost, or not handled yet): that drag ends first
     if (dayDrag && !dayDrag.cancelled) commitDayDrag();
+    // a cancelled drag's pointer, if still held: the rest of its gesture stays
+    // ignored while (and after) this one drags
+    const cancelledId = dayDrag?.cancelled ? dayDrag.pointerId : (scrubCancelled ? scrubPointerId : null);
+    if (cancelledId != null && cancelledId !== e.pointerId) ignoredPointers.add(cancelledId);
     scrubCancelled = false;
     // a drag of the day's (or event's) timeline with previews (dayDrag)
     if (scrubber && state.ui.nativeVideoMode && state.collection.active) {
-        dayDrag = { pointerId: e.pointerId, day: state.collection.active, value: +progressBar.value || 0, moved: false, cancelled: false };
+        dayDrag = { pointerId: e.pointerId, day: state.collection.active, value: +progressBar.value || 0, moved: false, cancelled: false, up: false };
         scrubPointerId = null;
         state.ui.isScrubbing = true;
         state.ui.wasPlayingBeforeScrub = false; // it goes on by itself (scrubRelease)
@@ -4073,14 +4139,17 @@ progressBar.addEventListener('pointerdown', (e) => {
     }
     dayDrag = null;
     scrubPointerId = e.pointerId;
+    scrubValue = progressBar.value;
     state.ui.isScrubbing = true;
     // Remember if we were playing before the scrub started
     state.ui.wasPlayingBeforeScrub = state.ui.nativeVideoMode ? nativeVideo.playing : player.playing;
 });
 // a key that moves the slider ends a cancelled drag's latch (its pointer's
-// let-go may never have come)
+// let-go may never have come). While a drag is in progress, the key does
+// nothing: the pointer holds the knob (input, change).
 const SLIDER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 progressBar.addEventListener('keydown', (e) => {
+    inputPointer = null; // (what follows is the key's, however recent a pointer's move)
     if (!SLIDER_KEYS.has(e.key)) return;
     if (dayDrag?.cancelled) dayDrag = null;
     if (scrubCancelled) {
@@ -4090,15 +4159,17 @@ progressBar.addEventListener('keydown', (e) => {
 });
 // A drag ends when its pointer is let go, anywhere (it may be off the
 // slider), when that pointer is cancelled, or when the window loses focus.
-// A drag of the day's timeline: its change event commits it; one that sends
-// none (it ended where it began, or was cut short) is committed here with the
-// last place it was dragged to. A cancelled one just ends at its pointer's
-// let-go (a lost focus keeps it, so its leftover events stay ignored).
+// A drag of the day's timeline: the change event of its let-go commits it;
+// one that gets none (it ended where it began, was cut short, or its change
+// came first) is committed here with the last place it was dragged to. A
+// cancelled one just ends at its pointer's let-go (a lost focus keeps it, so
+// its leftover events stay ignored).
 // Any other drag ends as it did on the slider (playback that was on goes on
 // after a let-go).
 const endDayDrag = (e, afterChange) => {
     const drag = dayDrag;
     if (!drag || (e && e.pointerId !== drag.pointerId)) return;
+    drag.up = true; // (its change event may now commit it)
     const end = () => {
         if (dayDrag !== drag) return;
         if (drag.cancelled) dayDrag = null;
@@ -5067,8 +5138,9 @@ function onMasterTimeUpdate() {
         const currentSec = cumStart + currentVidSec;
         const totalSec = nativeVideo.cumulativeStarts[nativeVideo.cumulativeStarts.length - 1] || 1;
         
-        // (while the timeline is dragged, the time shown is the drag's)
-        if (!state.ui.isScrubbing) {
+        // (while the day's timeline is dragged with previews, the time and the
+        // dashboard clock shown are the drag's: scrubPreview)
+        if (!dayDragHeld()) {
             updateTimeDisplayNew(Math.floor(currentSec), Math.floor(totalSec));
             updateRecordingTime({ collection: state.collection.active, segIdx, videoCurrentTime: nativeVideo.master?.currentTime || 0 });
         }
@@ -5738,13 +5810,15 @@ async function seekNativeDayCollectionBySec(targetSec) {
             vid.currentTime = Math.min(localSec, seekLimit);
             syncMultiVideos(vid.currentTime);
             
-            // Update progress bar and time display immediately (not under a
-            // drag of the timeline: that shows its own place)
+            // Update progress bar and time display immediately (not the bar
+            // under a drag of the timeline, which is where the pointer put it,
+            // nor the time under a drag of the day's timeline with previews:
+            // that shows its own place)
             if (!state.ui.isScrubbing) {
                 const pct = (clampedSec / totalSec) * 100;
                 progressBar.value = Math.min(100, pct);
-                updateTimeDisplayNew(Math.floor(clampedSec), Math.floor(totalSec));
             }
+            if (!dayDragHeld()) updateTimeDisplayNew(Math.floor(clampedSec), Math.floor(totalSec));
             
             // Resume playback if it was playing before seek
             if (wasPlaying) {
